@@ -110,7 +110,9 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
 
 完整可跑的样例见 [`examples/rules.with-keywords.json`](examples/rules.with-keywords.json)。
 
-规则文案本身也有一份范本：[`examples/rule-locate-first.md`](examples/rule-locate-first.md) —— 「先定位再动手」，
+**七条完整规则**见 [xamples/my-rules.md](examples/my-rules.md) —— 作者自己在用的那套，原样收录（合计 3074 字符，其中常驻三条 1311 字符 ≈ 1835 token/轮）。抄内容不如抄写法：看每条判据能不能判定、反例列全了没有。
+
+单条范本见 [xamples/rule-locate-first.md](examples/rule-locate-first.md) —— 「先定位再动手」，
 里面写了为什么单独强调「不许靠记忆」、判据为什么要加「有实际输出撑着」。
 
 ### 3. 重启 DSH
@@ -181,6 +183,7 @@ plugin/      dsh-rules-panel/                     设置页开关 + 编辑器插
 tools/       dsh-rules.ps1 / 规则开关.cmd          命令行开关（同注入点给提示）
 examples/    rules.with-keywords.json             带 keywords 的配置样例
              rule-locate-first.md                规则范本：先定位再动手（含「不许靠记忆」）
+             my-rules.md                         一套实际在用的七条规则（原样收录）
 docs/        原理说明.md                          时序、边界、为什么只能这样
 LICENSE      MIT（本仓库部分）
 LICENSE-UPSTREAM  上游 MIT 全文与版权声明
