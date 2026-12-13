@@ -86,6 +86,21 @@ window.__ModuleLoader__.load({
 			},
 		}, children);
 
+		/* ---------- 关键词匹配（必须与 groupResolver.js 的 keywordMatches 同语义） ---------- */
+		// 试句框一旦和真实注入器口径不同，就会在「会不会注入」上给出错误答案。
+		// 浏览器端 / 第三方包 / PowerShell 三处跨语言没法共享代码，
+		// 靠 tests/matcher-parity.test.mjs 保证结果一致。
+		const normalizeForMatch = (value) => String(value ?? '').normalize('NFKC').toLowerCase();
+		const keywordMatches = (haystack, keyword) => {
+			const needle = normalizeForMatch(keyword);
+			if (!needle) return false;
+			// 纯 ASCII 词要求词边界：install 不该命中 reinstall / uninstall / installer
+			if (/^[a-z0-9][a-z0-9 _-]*$/.test(needle)) {
+				const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				return new RegExp('(^|[^a-z0-9])' + escaped + '([^a-z0-9]|$)').test(haystack);
+			}
+			return haystack.includes(needle);
+		};
 		/* ---------- 关键词编辑器 + 试句框 ---------- */
 		// 这一块解决的是「核心功能是关键词，但只能手改 JSON」的问题。
 		const KeywordEditor = ({ group, onSaveKeywords }) => {
@@ -119,13 +134,14 @@ window.__ModuleLoader__.load({
 			// 风险提示：单字、极短英文最容易误命中
 			const riskOf = (kw) => {
 				if (kw.length === 1) return '单字，容易误命中';
-				if (/^[a-z]{1,3}$/i.test(kw)) return '极短英文，会命中更长的词（install 会命中 reinstall）';
+				if (/^[a-z]{1,3}$/i.test(kw)) return '1-3 个字母的英文词，单独成词的机会太少，容易漏触或误触';
 				return '';
 			};
 
 			const probeText = probe.trim();
+			const probeHaystack = normalizeForMatch(probeText);
 			const hits = probeText
-				? kws.filter((kw) => probeText.toLowerCase().includes(kw.toLowerCase()))
+				? kws.filter((kw) => keywordMatches(probeHaystack, kw))
 				: null;
 
 			const chip = (kw) => h('span', {

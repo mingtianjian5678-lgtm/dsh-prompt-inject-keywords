@@ -135,10 +135,35 @@ try {
 
 $rules = Load-Rules
 
+# ---------- 关键词匹配：必须与 groupResolver.js 的 keywordMatches 完全一致 ----------
+# 诊断工具一旦和真实注入器口径不同，就会在「会不会注入」上给出错误答案 ——
+# 那比没有诊断更糟，因为人会拿它判断规则安不安全。
+# 这三处（groupResolver.js / 本脚本 / 设置页试句框）跨语言，没法共享代码，
+# 只能靠 tests/matcher-parity.test.mjs 保证结果一致。
+
+function Convert-MatchText {
+  param([string]$Value)
+  if (-not $Value) { return '' }
+  # NFKC：全角 ｉｎｓｔａｌｌ 与半角 install 折成同一个
+  return $Value.Normalize([System.Text.NormalizationForm]::FormKC).ToLowerInvariant()
+}
+
+function Test-KeywordMatch {
+  param([string]$Haystack, [string]$Keyword)
+  $needle = Convert-MatchText $Keyword
+  if (-not $needle) { return $false }
+  # 纯 ASCII 词要求词边界：install 不该命中 reinstall / uninstall / installer
+  if ($needle -cmatch '^[a-z0-9][a-z0-9 _-]*$') {
+    $escaped = [regex]::Escape($needle)
+    return [regex]::IsMatch($Haystack, '(^|[^a-z0-9])' + $escaped + '([^a-z0-9]|$)')
+  }
+  return $Haystack.Contains($needle)
+}
+
 # ---------- -Why：静态推演「这句话会触发哪些规则」 ----------
 # 不发送任何消息，只按与 groupResolver 相同的匹配语义（toLowerCase + includes）跑一遍。
 if ($Why) {
-  $text = $Why.ToLower()
+  $text = Convert-MatchText $Why
   Write-Host "诊断：" -NoNewline
   Write-Host $Why -ForegroundColor White
   Write-Host ""
@@ -157,7 +182,7 @@ if ($Why) {
     }
     $hit = $null
     if ($kws.Count -gt 0) {
-      $hit = $kws | Where-Object { $text.Contains($_.ToLower()) } | Select-Object -First 1
+      $hit = $kws | Where-Object { Test-KeywordMatch -Haystack $text -Keyword $_ } | Select-Object -First 1
       if (-not $hit) {
         Write-Host ("  [{0}] 关键词未命中 -> 不注入" -f $gid) -ForegroundColor DarkGray
         Write-Host ("       词表：{0}" -f ($kws -join ' / ')) -ForegroundColor DarkGray
