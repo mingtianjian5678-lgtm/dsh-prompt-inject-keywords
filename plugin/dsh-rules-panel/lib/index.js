@@ -19,6 +19,10 @@ const LOCK_FILE = RULES_FILE + '.lock';
 // 一条规则正文的上限。超了就不写 —— 常驻文本每轮计费，失控的长度比丢掉这条规则更糟。
 const MAX_TEXT = 20000;
 
+// 关键词上限，与 configValidation.js 里的补丁保持一致
+const MAX_KEYWORDS = 50;
+const MAX_KEYWORD_LENGTH = 64;
+
 // 抢锁的最长等待。rules.json 的写入都是毫秒级操作，等 2 秒还没拿到说明有人卡死了。
 const LOCK_TIMEOUT_MS = 2000;
 
@@ -89,38 +93,69 @@ function saveRules(doc) {
 }
 
 function viewOf(doc) {
-  let total = 0;
+  let alwaysChars = 0;
+  let conditionalChars = 0;
   const groups = (doc.groups || []).map((g) => {
     const positions = g.positions && typeof g.positions === 'object' ? g.positions : {};
     const points = Object.keys(positions);
     let chars = 0;
+    let activeChars = 0;
+    const enabled = g.enabled !== false;
+    const keywords = Array.isArray(g.keywords) ? g.keywords.filter((k) => typeof k === 'string' && k !== '') : [];
+    // 有 keywords 只说明 user.* 那几个注入点受控；system.* 永远是无条件的
+    const conditional = keywords.length > 0;
     for (const key of points) {
       const block = positions[key];
-      if (block && typeof block.text === 'string') chars += block.text.length;
+      // 关着的注入点不算 —— 它不会被注入
+      if (!block || block.enabled === false) continue;
+      if (typeof block.text !== 'string' || !block.text) continue;
+      const len = block.text.length;
+      chars += len;                    // 这份正文有多大（供显示，不管组开没开）
+      if (!enabled) continue;          // 组关着：只用于显示，不进统计
+      activeChars += len;
+      // 按注入点算口径：user.* 配了关键词 → 条件；system.* 和没配关键词的 → 常驻
+      const isUserPoint = key === 'user.prefix' || key === 'user.suffix';
+      if (isUserPoint && conditional) conditionalChars += len;
+      else alwaysChars += len;
     }
-    const enabled = g.enabled !== false;
-    if (enabled) total += chars;
     // 编辑面板一次只管一个注入点；多注入点的组取第一个，其余仍归 dsh-prompt-inject 管
     const primary = points[0] || null;
     return {
       id: g.id,
       name: g.name || g.id,
       enabled,
+      keywords,
+      conditional,
       points,
       chars,
+      activeChars,
       point: primary,
       text: primary && positions[primary] && typeof positions[primary].text === 'string'
         ? positions[primary].text
         : '',
       multiPoint: points.length > 1,
+      // 带关键词却把正文放在 system.* 上：那部分无条件生效，容易误解
+      systemPoints: points.filter((p) => p.startsWith('system.') && positions[p] && positions[p].enabled !== false),
+      pointDetails: points.map((p) => ({
+        key: p,
+        enabled: !!(positions[p] && positions[p].enabled !== false),
+        chars: positions[p] && typeof positions[p].text === 'string' ? positions[p].text.length : 0,
+      })),
     };
   });
   return {
     ok: true,
     file: RULES_FILE,
     revision: Number(doc.revision) || 0,
-    totalChars: total,
-    tokenEstimate: Math.round(total * 1.4),
+    // 三段口径，别混成一个数：
+    //   alwaysChars      每轮都会注入的部分
+    //   conditionalChars 命中关键词时才追加的部分
+    //   maxChars         极端情况下的上限（全命中）
+    alwaysChars,
+    conditionalChars,
+    maxChars: alwaysChars + conditionalChars,
+    tokenEstimate: Math.round(alwaysChars * 1.4),
+    tokenMax: Math.round((alwaysChars + conditionalChars) * 1.4),
     groups,
     error: doc._error || null,
   };
@@ -218,11 +253,14 @@ export function apply(ctx) {
           sendJson(res, 400, { ok: false, error: '缺少 id' });
           return;
         }
-        if (typeof msg.text !== 'string') {
-          sendJson(res, 400, { ok: false, error: 'text 必须是字符串' });
+        // text 和 keywords 都是可选的，但至少要给一个 —— 这个接口既能改正文，也能改词表
+        const hasText = typeof msg.text === 'string';
+        const hasKeywords = Array.isArray(msg.keywords);
+        if (!hasText && !hasKeywords) {
+          sendJson(res, 400, { ok: false, error: 'text 或 keywords 至少给一个' });
           return;
         }
-        if (msg.text.length > MAX_TEXT) {
+        if (hasText && msg.text.length > MAX_TEXT) {
           sendJson(res, 400, { ok: false, error: '正文超过 ' + MAX_TEXT + ' 字符，未保存' });
           return;
         }
@@ -238,7 +276,21 @@ export function apply(ctx) {
             const point = typeof msg.point === 'string' && positions[msg.point] ? msg.point : points[0];
             const block = positions[point];
             if (!block || typeof block !== 'object') return { __error: 400, message: '注入点结构异常: ' + point };
-            block.text = msg.text;
+            if (hasText) block.text = msg.text;
+            if (hasKeywords) {
+              const cleaned = [];
+              for (const raw of msg.keywords) {
+                if (typeof raw !== 'string') continue;
+                let kw = raw.trim();
+                if (kw === '') continue;
+                if (kw.length > MAX_KEYWORD_LENGTH) kw = kw.slice(0, MAX_KEYWORD_LENGTH);
+                if (cleaned.includes(kw)) continue;
+                cleaned.push(kw);
+                if (cleaned.length >= MAX_KEYWORDS) break;
+              }
+              if (cleaned.length) group.keywords = cleaned;
+              else delete group.keywords;
+            }
             saveRules(doc);
             return viewOf(loadRules());
           });
