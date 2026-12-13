@@ -20,8 +20,8 @@ dsh-prompt-inject-keywords
 --------------
 
 1. patches/reapply-prompt-inject-keywords.ps1
-   对上游包内四个文件（groupConfig.js / configValidation.js /
-   groupResolver.js / sessionInjector.js）的就地补丁，为其
+   对上游包内五个文件（groupConfig.js / configValidation.js /
+   groupResolver.js / sessionInjector.js / client.js）的就地补丁，为其
    user.prefix / user.suffix 注入点增加组级 keywords 条件触发。
 
 2. plugin/dsh-rules-panel/

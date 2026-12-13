@@ -15,7 +15,7 @@
 | 本补丁针对版本 | **0.3.3** |
 | 上游许可证 | MIT — Copyright (c) 2026 xuezuoys（全文见 `LICENSE-UPSTREAM`）|
 
-**本仓库不含上游源码**。补丁脚本在自己的机器上就地改你已装的那份，改的是四个文件；原始文件会被备份到上游包目录的 `_orig-<日期>/`。
+**本仓库不含上游源码**。补丁脚本在自己的机器上就地改你已装的那份，改的是**五个文件**（五处补丁）；原始文件会被备份到上游包目录的 `_orig-<时间戳>/`。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ## 补丁改了什么
 
-四个文件，全部在 `dsh-prompt-inject/lib/` 下：
+五个文件，全部在 `dsh-prompt-inject/lib/` 下：
 
 | 文件 | 改动 | 为什么必须改 |
 |---|---|---|
@@ -50,7 +50,13 @@
 
 **兜底行为**：组的 `keywords` 为空或没配时，`resolveSlotWithKeywords` 与上游 `resolveSlot` 完全等价 —— 不配就不变，配了才生效。
 
-**匹配规则**：本轮用户消息纯文本，转小写后做「包含」判断。中英文通用，不分词，不做正则。
+**匹配规则**（三处实现同源：注入器 / `-Why` / 设置页试句框）：
+
+1. **先归一**：两边都过 `normalize('NFKC')` 并转小写 —— 全角 `ｉｎｓｔａｌｌ` 与半角 `install` 视为同一个
+2. **纯 ASCII 词要求词边界**：`install` 不命中 `reinstall` / `uninstall` / `installer`；连字符算边界（`install-plugin` 仍命中）
+3. **中文（及其他非 ASCII）走子串包含**：中文没有词边界这个概念，包含是最合适的粒度
+
+**关键词只作用在 `user.prefix` / `user.suffix` 上**。`system.*` 永远无条件注入 —— 官方 agent loop 里 system 段在 pre-step 之前就求值完了，拿不到本轮用户消息。所以一个组如果同时有 keywords 和 `system.*`，那部分 system 正文是无条件的。
 
 ---
 
@@ -70,7 +76,7 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
      -Dir "C:\path\to\dsh-prompt-inject"
 ```
 
-脚本**幂等**：已打过就报「已打过」，不会叠加。打完自动跑 `node --check` 校验四个文件。
+脚本**幂等**：已打过就报「已打过」，不会叠加。打完自动跑 `node --check` 校验五个文件。
 
 ### 2. 给组配上关键词
 
@@ -106,7 +112,7 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
 
 ## 上游升级之后
 
-npm 一升级，`node_modules` 里那四个文件会被整包覆盖，补丁全没。
+npm 一升级，`node_modules` 里那五个文件会被整包覆盖，补丁全没。
 
 **每次升级 `dsh-prompt-inject` 后重跑第 1 步**即可。建议把这一步写进你的升级清单（或者用 [规则三这类升级前检查]）。
 
@@ -126,7 +132,11 @@ Select-String -Path "...\dsh-prompt-inject\lib\groupResolver.js" -Pattern 'resol
 
 - 一条规则一行：开关 + 名称 + 注入点 + 字符数
 - 每行可点「编辑」直接改正文（textarea，Ctrl+S 保存，Esc 放弃，实时字数）
-- 顶部显示：开几条 / 共几条 · 合计字符 · 约多少 token/轮 · revision
+- 顶部显示：开几条 / 共几条 · **常驻 X 字符（约 Y token/轮）· 命中关键词时追加 Z 字符 · 最大 W 字符** · revision
+  （三段口径按注入点算：关着的注入点不计；配了 keywords 的组里 `user.*` 算「命中时」、`system.*` 仍算常驻）
+- 每组下方有**关键词区**：标签式增删（回车加、`×` 删）、风险标黄（单字 / 1-3 字母英文词）、
+  **试句框**（输入一句话即时显示命中哪几个词，不发送任何消息）、混用警告
+- 命令行同一口径：`tools\dsh-rules.ps1 -Why "一句话"` 静态推演会注入什么，加 `-Model provider/model` 可按模型作用域判断
 - 拨开关、改正文都是**写回 `rules.json`**，`revision` 自增，下一轮 system prompt 生效，不用重启
 
 它只读写 `rules.json`，不碰 `dsh-prompt-inject` 的实现，也不另存一份状态 —— 真源始终只有一个。
