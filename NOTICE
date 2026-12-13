@@ -1,7 +1,7 @@
 dsh-prompt-inject-keywords
 ==========================
 
-本仓库包含上下列项目的修改与配套工具，特此署名。
+本仓库包含下列项目的修改与配套工具，特此署名。
 
 上游项目
 --------
@@ -10,7 +10,7 @@ dsh-prompt-inject-keywords
   作者    xuezuoys
   仓库    https://github.com/XuezuoYS/dsh-prompt-inject
   npm     @xuezuoys/dsh-prompt-inject
-  版本    0.3.3（本补丁针上此版本编写并验证）
+  版本    0.3.3（本补丁针对此版本编写并验证）
   许可    MIT — Copyright (c) 2026 xuezuoys
 
 上游许可证全文见本目录下的 LICENSE-UPSTREAM。
@@ -20,25 +20,28 @@ dsh-prompt-inject-keywords
 --------------
 
 1. patches/reapply-prompt-inject-keywords.ps1
-   上游包内四个文件（groupConfig.js / configValidation.js / groupResolver.js / sessionInjector.js）
-   的就地补丁，为其 user.prefix / user.suffix 注入点增加组级 keywords 条件触发。
+   对上游包内四个文件（groupConfig.js / configValidation.js /
+   groupResolver.js / sessionInjector.js）的就地补丁，为其
+   user.prefix / user.suffix 注入点增加组级 keywords 条件触发。
 
 2. plugin/dsh-rules-panel/
    独立编写的配套插件，在 DSH 设置页提供规则开关与正文编辑器。
    它只读写 rules.json，不含上游代码。
 
 3. tools/dsh-rules.ps1
-   独立编写的命令行开关脚本，含注入点冲突检查。
+   独立编写的命令行开关脚本；同注入点有多个组时给出提示
+   （上游会按组顺序拼接正文，这是正常行为，不是冲突）。
 
 
 分发声明
 --------
 
-- 本仓库**不包含** dsh-prompt-inject 的源码，只包含针上它的补丁脚本与说明。
-  补丁在你本机上已安装的那份就地生效，原始文件会被备份到上游包目录下。
+- 本仓库**不包含** dsh-prompt-inject 的源码，只包含针对它的补丁脚本与说明。
+  补丁在你本机已安装的那份上就地生效，原始文件会被备份到上游包目录下的
+  `_orig-<时间戳>/`。
 - 上游项目名称、作者、仓库地址、许可证在 README、NOTICE、LICENSE-UPSTREAM
   三处均已标注。
-- 若上游作者上本仓库有任何意见（包括要求改名、下架、调整署名方式），
+- 若上游作者对本仓库有任何意见（包括要求改名、下架、调整署名方式），
   请通过本仓库的 Issue 联系，会立即处理。
 
 上游版权归 xuezuoys 所有。本仓库自有部分的版权与许可见 LICENSE。

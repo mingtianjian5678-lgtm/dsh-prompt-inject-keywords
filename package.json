@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-inject-keywords",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "Keyword-conditional prompt injection for dsh-prompt-inject (upstream by xuezuoys)",

@@ -1,6 +1,7 @@
 name: test
 
-# 补丁脚本是 PowerShell，所以三个平台都装 pwsh；测试本体是 node --test。
+# 补丁脚本是 PowerShell，所以两个平台（ubuntu-latest / windows-latest）都装 pwsh；
+# 测试本体是 node --test。
 #
 # 关键点：CI 里没有本机已装好的 dsh-prompt-inject，测试会自己从 npm registry
 # 拉一份 pristine 0.3.3 到 .test-tmp/pristine-0.3.3/ 再打补丁。
