@@ -1,5 +1,11 @@
 # dsh-prompt-inject-keywords
 
+
+![设置页界面](https://github.com/mingtianjian5678-lgtm/dsh-prompt-inject-keywords/releases/download/v1.1.6/panel-preview.png)
+
+> 上图是按 `plugin/dsh-rules-panel/client/client.js` 的实际样式复刻的界面预览，用本机七组真实数据渲染；
+> 不是运行时截图（DSH 的 GUI 需要带 token 的会话地址，只在本人终端里打印）。
+
 给 [`dsh-prompt-inject`](https://github.com/XuezuoYS/dsh-prompt-inject) 加**按关键词条件触发**的本地补丁，外加一个配套的设置页开关插件。
 
 ---
