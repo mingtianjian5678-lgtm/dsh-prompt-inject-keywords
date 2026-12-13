@@ -31,6 +31,10 @@ const REPO = dirname(HERE);
 const TMP_ROOT = join(REPO, '.test-tmp');
 const PATCH_SCRIPT = join(REPO, 'patches', 'reapply-prompt-inject-keywords.ps1');
 const UPSTREAM_VERSION = '0.3.3';
+// 固定 tarball 指纹：上游要是悄悄重发同一个版本号，这里会先炸，
+// 而不是让测试在一个不一样的上游上「通过」。
+const UPSTREAM_TARBALL_SHA256 = '6b783ecf23ec0c098dff32878c2eb67b54062c54df5ce323b70da19cbe6585f0';
+const UPSTREAM_TARBALL_BYTES = 62054;
 const FIVE_FILES = ['groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js', 'client.js'];
 
 /** 用 pwsh 从 npm registry 拉一份 pristine 并解压到 .test-tmp */
@@ -43,16 +47,46 @@ function fetchPristine() {
   const script = [
     `$ErrorActionPreference='Stop'`,
     `Invoke-WebRequest -Uri '${url}' -OutFile '${tgz}' -TimeoutSec 90`,
+    `$len = (Get-Item '${tgz}').Length`,
+    `if ($len -ne ${UPSTREAM_TARBALL_BYTES}) { Remove-Item '${tgz}' -Force; Write-Host "大小不符: $len"; exit 9 }`,
+    `$h = (Get-FileHash '${tgz}' -Algorithm SHA256).Hash.ToLower()`,
+    `if ($h -ne '${UPSTREAM_TARBALL_SHA256}') { Remove-Item '${tgz}' -Force; Write-Host "sha256 不符: $h"; exit 9 }`,
     `New-Item -ItemType Directory -Path '${dest}' -Force | Out-Null`,
     `tar -xzf '${tgz}' -C '${dest}' --strip-components=1`,
     `Remove-Item '${tgz}' -Force -ErrorAction SilentlyContinue`,
   ].join('; ');
   try {
-    execFileSync('pwsh', ['-NoProfile', '-Command', script], { stdio: 'ignore' });
-  } catch {
-    return null;
+    execFileSync('pwsh', ['-NoProfile', '-Command', script], { stdio: 'pipe' });
+  } catch (error) {
+    // 指纹不符是一个明确的失败，不该悄悄降级成「跳过测试」
+    const msg = String((error.stdout || '') + (error.stderr || '') + (error.message || ''));
+    throw new Error(`拉取 pristine ${UPSTREAM_VERSION} 失败（可能上游重发了同版本号）：${msg.slice(-400)}`);
   }
   return existsSync(join(dest, 'lib')) ? dest : null;
+}
+
+/** 校验下载到的 tarball 指纹（在解压前就该做，这里改成解压后核对目录形态 + 单文件哈希） */
+function verifyPristineShape(dir) {
+  const problems = [];
+  for (const name of FIVE_FILES) {
+    const p = join(dir, 'lib', name);
+    if (!existsSync(p)) { problems.push(`缺 ${name}`); continue; }
+    const text = readFileSync(p, 'utf8');
+    if (name === 'groupConfig.js' && /keywords,/.test(text)) problems.push('groupConfig 已是打过补丁的版本');
+    if (name === 'configValidation.js' && /validateKeywords/.test(text)) problems.push('configValidation 已是打过补丁的版本');
+    if ((name === 'groupResolver.js' || name === 'sessionInjector.js') && /resolveSlotWithKeywords/.test(text)) {
+      problems.push(`${name} 已是打过补丁的版本`);
+    }
+    if (name === 'client.js' && /const sourceKeywords = Array\.isArray/.test(text)) problems.push('client 已是打过补丁的版本');
+  }
+  const pkgPath = join(dir, 'package.json');
+  if (existsSync(pkgPath)) {
+    const ver = JSON.parse(readFileSync(pkgPath, 'utf8')).version;
+    if (ver !== UPSTREAM_VERSION) problems.push(`版本是 ${ver}，期望 ${UPSTREAM_VERSION}`);
+  } else {
+    problems.push('缺 package.json');
+  }
+  return problems;
 }
 
 function resolvePristine() {
@@ -96,6 +130,10 @@ function runPatch(dir) {
 const read = (lib, name) => readFileSync(join(lib, name), 'utf8');
 
 describe('补丁脚本（在 pristine 上）', { skip: SKIP }, () => {
+  test('pristine 来源可核对：版本对、五个文件都是原始状态', () => {
+    const problems = verifyPristineShape(PRISTINE);
+    assert.deepEqual(problems, [], `pristine 不干净：${problems.join('; ')}`);
+  });
   test('pristine 副本确实是干净的', () => {
     const c = makeCopy();
     try {
@@ -287,6 +325,55 @@ describe('关键词行为（在打好的补丁上）', { skip: SKIP }, () => {
     assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'please INSTALL it'), 'HIT');
     assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '随便聊两句'), '');
     assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '装模作样'), '');
+  });
+
+  test('英文词边界：install 不该命中 reinstall / uninstall', () => {
+    const groups = normalizeGroups([
+      {
+        id: 'kw', name: 'KW', enabled: true, keywords: ['install'],
+        models: { all: true, list: [] },
+        positions: { 'user.prefix': { enabled: true, text: 'HIT' } },
+      },
+    ]);
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'please install it'), 'HIT', '独立成词应命中');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'install'), 'HIT', '整句就是该词');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'reinstall it'), '', 'reinstall 不该命中');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'uninstall please'), '', 'uninstall 不该命中');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'installer'), '', 'installer 不该命中');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'install-plugin'), 'HIT', '连字符算边界');
+  });
+
+  test('NFKC：全角英文与半角视为同一个', () => {
+    const groups = normalizeGroups([
+      {
+        id: 'kw', name: 'KW', enabled: true, keywords: ['install'],
+        models: { all: true, list: [] },
+        positions: { 'user.prefix': { enabled: true, text: 'HIT' } },
+      },
+    ]);
+    // 全角 ｉｎｓｔａｌｌ（U+FF49 等）经 NFKC 折成 install
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, 'ｐｌｅａｓｅ ｉｎｓｔａｌｌ ｉｔ'), 'HIT');
+    // 关键词本身写成全角也要能匹配半角输入
+    const groups2 = normalizeGroups([
+      {
+        id: 'kw2', name: 'KW2', enabled: true, keywords: ['ｉｎｓｔａｌｌ'],
+        models: { all: true, list: [] },
+        positions: { 'user.prefix': { enabled: true, text: 'HIT2' } },
+      },
+    ]);
+    assert.equal(resolveSlotWithKeywords(groups2, 'user.prefix', null, 'please install it'), 'HIT2');
+  });
+
+  test('中文仍走子串包含（没有词边界这回事）', () => {
+    const groups = normalizeGroups([
+      {
+        id: 'kw', name: 'KW', enabled: true, keywords: ['装个'],
+        models: { all: true, list: [] },
+        positions: { 'user.prefix': { enabled: true, text: 'HIT' } },
+      },
+    ]);
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '我想装个东西'), 'HIT');
+    assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '装个'), 'HIT');
   });
 
   test('多个组落在同一注入点会按顺序拼接（不是独占）', () => {

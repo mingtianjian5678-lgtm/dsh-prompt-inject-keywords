@@ -273,10 +273,46 @@ $1  const keywords = validateKeywords(value.keywords, `${path}.keywords`, issues
 }
 
 # ---------- ③ groupResolver.js：追加 resolveSlotWithKeywords ----------
-if ($patched['groupResolver.js'] -match 'resolveSlotWithKeywords') {
+# 判定要连匹配逻辑一起看：只查函数名的话，早期版本的「纯 includes」会一直留着，
+# 全角英文、install/reinstall 这类边界问题就不会消失。
+if (($patched['groupResolver.js'] -match 'resolveSlotWithKeywords') -and ($patched['groupResolver.js'] -match 'keywordMatches')) {
   $actions += "③ groupResolver.js 已打过，跳过"
 } else {
+  $gr = $patched['groupResolver.js']
+  # 早期版本只有 resolveSlotWithKeywords、没有 keywordMatches —— 先摘掉旧实现再追加新的
+  if ($gr -match 'export function resolveSlotWithKeywords') {
+    $gr = [regex]::Replace($gr, '(?s)\r?\n/\*\*\r?\n \* 本机补丁：带关键词条件的 resolve.*(\r?\n)+(\s*)$', "`n")
+    if ($gr -notmatch 'export function resolveSlotWithKeywords') {
+      $actions += "③ groupResolver.js 旧实现已摘除，准备重装"
+    }
+  }
   $append = @'
+
+/**
+ * 本机补丁：匹配前的归一。
+ *
+ * NFKC：全角英文（ｉｎｓｔａｌｌ）与半角（install）折成同一个，
+ * 否则按输入法习惯打出来的全角词永远匹配不上。
+ */
+function normalizeForMatch(value) {
+  return String(value ?? '').normalize('NFKC').toLowerCase()
+}
+
+/**
+ * 本机补丁：单个关键词是否命中。
+ *
+ * 纯 ASCII 词要求词边界，避免 install 命中 reinstall；
+ * 中文（及其他非 ASCII）仍走子串包含 —— 中文没有词边界。
+ */
+function keywordMatches(haystack, keyword) {
+  const needle = normalizeForMatch(keyword)
+  if (!needle) return false
+  if (/^[a-z0-9][a-z0-9 _-]*$/.test(needle)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp('(^|[^a-z0-9])' + escaped + '([^a-z0-9]|$)').test(haystack)
+  }
+  return haystack.includes(needle)
+}
 
 /**
  * 本机补丁：带关键词条件的 resolve，只用于 user.prefix / user.suffix。
@@ -286,18 +322,18 @@ if ($patched['groupResolver.js'] -match 'resolveSlotWithKeywords') {
  * 只有 pre-step 里的前后缀注入看得到消息。
  *
  * 组的 keywords 为空时无条件生效（与上游一致）；配了则只在本轮用户文本
- * 「小写包含」任一关键词时才注入。中英文通用，不分词。
+ * 命中任一关键词时才注入。
  */
 export function resolveSlotWithKeywords(groups, slotKey, modelKey, userText) {
   if (!INJECT_POINTS.some((point) => point.key === slotKey)) return ''
   if (!Array.isArray(groups)) return ''
-  const haystack = String(userText ?? '').toLowerCase()
+  const haystack = normalizeForMatch(userText)
   const parts = []
   for (const group of groups) {
     if (!groupApplies(group, modelKey)) continue
     const keywords = Array.isArray(group?.keywords) ? group.keywords : []
     if (keywords.length > 0) {
-      const hit = keywords.some((key) => typeof key === 'string' && key !== '' && haystack.includes(key.toLowerCase()))
+      const hit = keywords.some((key) => typeof key === 'string' && keywordMatches(haystack, key))
       if (!hit) continue
     }
     const block = group?.positions?.[slotKey]
@@ -307,8 +343,8 @@ export function resolveSlotWithKeywords(groups, slotKey, modelKey, userText) {
   return parts.join('\n\n')
 }
 '@
-  $patched['groupResolver.js'] = $patched['groupResolver.js'].TrimEnd() + $append
-  $actions += "③ groupResolver.js 已追加 resolveSlotWithKeywords"
+  $patched['groupResolver.js'] = $gr.TrimEnd() + $append
+  $actions += "③ groupResolver.js 已追加 resolveSlotWithKeywords（含 NFKC + 词边界）"
 }
 
 # ---------- ④ sessionInjector.js：import + 调用 ----------

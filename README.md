@@ -165,3 +165,39 @@ NOTICE       署名与改动说明
 ## 许可
 
 本仓库的脚本与插件部分是 MIT。它修改的 [dsh-prompt-inject](https://github.com/XuezuoYS/dsh-prompt-inject) 是 **xuezuoys** 的作品，同样 MIT，版权归原作者所有。详见 [NOTICE](NOTICE) 与 [LICENSE-UPSTREAM](LICENSE-UPSTREAM)。
+
+
+## 一条命令安装
+
+```powershell
+pwsh -File install.ps1                    # 自动找本机 dsh-prompt-inject，打五处补丁
+pwsh -File install.ps1 -Dir <包目录>      # 指定包目录
+pwsh -File install.ps1 -Check             # 只检查，不改
+pwsh -File install.ps1 -Uninstall         # 从备份还原
+pwsh -File install.ps1 -WithPanel         # 连设置页插件一起装（会改 profile 配置，先备份）
+```
+
+## 发布前自查
+
+```powershell
+pwsh -File scripts/check-version.ps1              # package.json / 本地 tag / 远端 release 三者是否一致
+pwsh -File scripts/check-version.ps1 -Expected 1.0.8
+```
+
+不一致时退出码 1，可以直接挂在 CI 里。
+
+## 测试覆盖
+
+```powershell
+npm test
+```
+
+24 个用例，四组：
+
+- **真并发**（3）：起两个真进程同时改同一个 `rules.json`，验证不丢更新、文件不坏、无残留锁。
+  这组做过 A/B：把取锁函数改成 `return $null` 后，其中 2 个用例立刻失败。
+- **并发安全静态检查**（5）：断言锁、原子写、异步等待、`readBody` 上限这些机制还在（防重构时被删）。
+- **补丁脚本**（6）：在从 npm 拉取的 pristine 0.3.3 上跑，验证五处补丁、备份、幂等、部分损坏可补、结构失配整体放弃。
+  拉取时校验 tarball 的 SHA-256，上游若重发同一版本号会直接失败而不是静默通过。
+- **关键词行为**（10）：保留/规整/上限、命中语义、英文词边界（`install` 不命中 `reinstall`）、
+  NFKC 全角折叠、同注入点拼接、官方设置页往返（`sanitizeGroups` → `validateGroups`）。
