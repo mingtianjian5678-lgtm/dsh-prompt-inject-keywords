@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "revision": 1,
+  "groups": [
+    {
+      "id": "always-on",
+      "name": "常驻 · 验证纪律",
+      "enabled": true,
+      "models": {
+        "all": true,
+        "list": []
+      },
+      "positions": {
+        "system.last": {
+          "enabled": true,
+          "text": "【没跑过验证，就不许说「做完了」】\n\n什么不算证据：\n- 测试通过 ≠ 上一轮跑过的\n- 编译通过 ≠ linter 过了、日志看着对\n- 配置生效 ≠ 文件写成功、列进了清单\n- 子 agent 报成功 ≠ 真的成功\n\n下结论前：跑完整命令 → 读完整个输出 → 看退出码数失败数 → 对上了才开口。\n验不过就直说：没过 + 原始报错 + 卡在第几步 + 下一步怎么试。"
+        }
+      }
+    },
+    {
+      "id": "kw-install",
+      "name": "条件 · 装插件/技能时才出现",
+      "enabled": true,
+      "keywords": [
+        "装个",
+        "装一下",
+        "安装",
+        "装插件",
+        "装技能",
+        "接入",
+        "接个",
+        "用上",
+        "换掉",
+        "替换成",
+        "install"
+      ],
+      "models": {
+        "all": true,
+        "list": []
+      },
+      "positions": {
+        "user.prefix": {
+          "enabled": true,
+          "text": "【装插件 / 装技能】先加载技能 `dsh-plugin-install`，按四道闸走：①版本范围对得上本机 runtime ②它 import 的包本机解析得到 ③`inject` 里每个服务都存在 ④`link:` + `bundles` + junction 三样齐。\n\n装完必须跑通一遍才算装好：「文件写成功」「列进配置」都不算。"
+        }
+      }
+    },
+    {
+      "id": "kw-upgrade",
+      "name": "条件 · 升级 DSH 时才出现",
+      "enabled": true,
+      "keywords": [
+        "升级",
+        "更新版本",
+        "新版本",
+        "升dsh",
+        "重装",
+        "upgrade"
+      ],
+      "models": {
+        "all": true,
+        "list": []
+      },
+      "positions": {
+        "user.suffix": {
+          "enabled": true,
+          "text": "\n\n（要动 DSH 本身了：先记下当前版本和 asar 里的 cordis 版本，扫一遍 profile 里每个插件的 engines.dsh / peerDependencies，备份 profile/package.json 与 cordis.patch.yml，再看 changelog。）"
+        }
+      }
+    }
+  ]
+}

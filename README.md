@@ -1,0 +1,165 @@
+# dsh-prompt-inject-keywords
+
+给 [`dsh-prompt-inject`](https://github.com/XuezuoYS/dsh-prompt-inject) 加**按关键词条件触发**的本地补丁，外加一个配套的设置页开关插件。
+
+---
+
+## 先说清楚这是改的谁的东西
+
+| 项 | 值 |
+|---|---|
+| 上游项目 | **dsh-prompt-inject** |
+| 作者 | **xuezuoys** |
+| 仓库 | <https://github.com/XuezuoYS/dsh-prompt-inject> |
+| npm | `@xuezuoys/dsh-prompt-inject` |
+| 本补丁针对版本 | **0.3.3** |
+| 上游许可证 | MIT — Copyright (c) 2026 xuezuoys（全文见 `LICENSE-UPSTREAM`）|
+
+**本仓库不含上游源码**。补丁脚本在自己的机器上就地改你已装的那份，改的是三个文件；原始文件会被备份到上游包目录的 `_orig-<日期>/`。
+
+---
+
+## 解决什么问题
+
+`dsh-prompt-inject` 的组只有「开关 + 模型」两个条件，规则一旦打开就每一轮都注入。常驻规则按 token 计费，而「装插件」「升级 DSH」这类事一个月可能只发生两三次 —— 天天带着它跑是纯浪费。
+
+想让规则**只在相关的那一轮出现**，卡在官方 agent loop 的执行顺序上：
+
+```
+组装 system  →  agent/pre-step  →  agent/request  →  request/header
+     ↑                  ↑
+  system.* 注入点      user.prefix / user.suffix 注入点
+  拿不到本轮消息        能拿到本轮消息
+```
+
+`system.beforeTools` / `system.afterTools` / `system.middle` / `system.last` 全部在**用户消息进入处理流程之前**求值，因此**原理上没法按关键词决定是否注入**。只有 `user.prefix` 与 `user.suffix` 看得到消息。
+
+所以本补丁只做一件事：**让 `user.prefix` / `user.suffix` 支持组级 `keywords`**，命中才注入，不命中零成本。
+
+---
+
+## 补丁改了什么
+
+三个文件，全部在 `dsh-prompt-inject/lib/` 下：
+
+| 文件 | 改动 | 为什么必须改 |
+|---|---|---|
+| `groupConfig.js` | `normalizeGroups()` 保留 `keywords` 字段 | 它是白名单式规整，不认的字段会被**直接丢掉** —— 不改这里，`rules.json` 里写的词读一次就没了 |
+| `groupResolver.js` | 新增 `resolveSlotWithKeywords(groups, slotKey, modelKey, userText)` | 原 `resolveSlot()` 只按模型选组，没有文本入口 |
+| `sessionInjector.js` | 在 `agent/pre-step` 取最后一条 `source.kind === 'user'` 的消息文本，传给上面那个函数 | 这是唯一能读到本轮用户输入的地方 |
+
+**兜底行为**：组的 `keywords` 为空或没配时，`resolveSlotWithKeywords` 与上游 `resolveSlot` 完全等价 —— 不配就不变，配了才生效。
+
+**匹配规则**：本轮用户消息纯文本，转小写后做「包含」判断。中英文通用，不分词，不做正则。
+
+---
+
+## 安装
+
+### 1. 打补丁
+
+```powershell
+pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
+     -Dir "C:\path\to\dsh-prompt-inject"
+```
+
+脚本**幂等**：已打过就报「已打过」，不会叠加。打完自动跑 `node --check` 校验三个文件。
+
+### 2. 给组配上关键词
+
+编辑 `$DSH_HOME\dsh-prompt-inject\rules.json`，在要条件触发的组上加 `keywords`：
+
+```json
+{
+  "id": "plugin-install",
+  "name": "装插件时的规矩",
+  "enabled": true,
+  "keywords": ["装个", "装一下", "安装", "接入", "install"],
+  "models": { "all": true, "list": [] },
+  "positions": {
+    "user.prefix": { "enabled": true, "text": "……你的规则正文……" }
+  }
+}
+```
+
+注意两点：
+
+1. **位置必须是 `user.prefix` 或 `user.suffix`** —— 放在 `system.*` 上关键词不生效（见上面的时序图）。
+2. **词从双字起步**。「装」单字会命中「装模作样」这类无关句子，用「装个」「装一下」「安装」更稳。
+
+完整可跑的样例见 [`examples/rules.with-keywords.json`](examples/rules.with-keywords.json)。
+
+### 3. 重启 DSH
+
+补丁改的是已加载的模块，必须重启才会用上新代码。
+
+---
+
+## 上游升级之后
+
+npm 一升级，`node_modules` 里那三个文件会被整包覆盖，补丁全没。
+
+**每次升级 `dsh-prompt-inject` 后重跑第 1 步**即可。建议把这一步写进你的升级清单（或者用 [规则三这类升级前检查]）。
+
+判断补丁还在不在，看这一行：
+
+```powershell
+Select-String -Path "...\dsh-prompt-inject\lib\groupResolver.js" -Pattern 'resolveSlotWithKeywords'
+```
+
+有命中 = 在，无命中 = 被覆盖了。
+
+---
+
+## 配套插件：dsh-rules-panel
+
+`plugin/dsh-rules-panel/` 是一个独立插件，在 DSH 设置页左侧加一项「**规则开关**」：
+
+- 一条规则一行：开关 + 名称 + 注入点 + 字符数
+- 每行可点「编辑」直接改正文（textarea，Ctrl+S 保存，Esc 放弃，实时字数）
+- 顶部显示：开几条 / 共几条 · 合计字符 · 约多少 token/轮 · revision
+- 拨开关、改正文都是**写回 `rules.json`**，`revision` 自增，下一轮 system prompt 生效，不用重启
+
+它只读写 `rules.json`，不碰 `dsh-prompt-inject` 的实现，也不另存一份状态 —— 真源始终只有一个。
+
+安装方式见 [`plugin/dsh-rules-panel/README.md`](plugin/dsh-rules-panel/README.md)（三步：`dependencies` 加 `link:`、`dsh.profile.bundles` 加名字、`node_modules` 建 junction）。
+
+---
+
+## 配套脚本：命令行开关
+
+`tools/dsh-rules.ps1`（Windows 下可双击 `tools/规则开关.cmd`）：
+
+```powershell
+.\dsh-rules.ps1                       # 列出所有规则和状态
+.\dsh-rules.ps1 -On plugin-install    # 开一条
+.\dsh-rules.ps1 -Off dsh-upgrade      # 关一条
+.\dsh-rules.ps1 -Only project-first   # 只留一条
+.\dsh-rules.ps1 -OffAll               # 全关
+.\dsh-rules.ps1 -OnAll                # 全开
+```
+
+**它带一道注入点冲突闸**：注入点是「一个组一份」的独占资源，两个组同时开在同一个点，`dsh-prompt-inject` 只会认一个。脚本在落盘前会把所有「将要生效」的组按注入点归拢一遍，撞了就拒绝写入、指出谁是原本开着的那条、给出该关哪一条的命令，然后退出码 2 且文件不动。
+
+批量操作（`-OnAll`）尤其需要这道闸 —— 一次引入多个新增项时，只查单项的检查必然漏。
+
+---
+
+## 目录
+
+```
+patches/     reapply-prompt-inject-keywords.ps1   补丁脚本（幂等）
+plugin/      dsh-rules-panel/                     设置页开关 + 编辑器插件
+tools/       dsh-rules.ps1 / 规则开关.cmd          命令行开关（带冲突闸）
+examples/    rules.with-keywords.json             带 keywords 的配置样例
+docs/        原理说明.md                          时序、边界、为什么只能这样
+LICENSE      MIT（本仓库部分）
+LICENSE-UPSTREAM  上游 MIT 全文与版权声明
+NOTICE       署名与改动说明
+```
+
+---
+
+## 许可
+
+本仓库的脚本与插件部分是 MIT。它修改的 [dsh-prompt-inject](https://github.com/XuezuoYS/dsh-prompt-inject) 是 **xuezuoys** 的作品，同样 MIT，版权归原作者所有。详见 [NOTICE](NOTICE) 与 [LICENSE-UPSTREAM](LICENSE-UPSTREAM)。
