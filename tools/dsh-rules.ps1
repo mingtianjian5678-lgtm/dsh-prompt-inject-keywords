@@ -60,27 +60,55 @@ function Save-Rules($obj) {
 }
 
 function Show-Rules($obj) {
+  # 口径与设置页一致，按【注入点】粒度拆，不是按组：
+  #   · 关着的注入点不计入（它不会被注入）
+  #   · 配了 keywords 的组里，user.* 属于「命中时才追加」，system.* 仍是无条件常驻
+  #     （关键词只对 user.prefix / user.suffix 生效，这点必须体现在数字里）
   $i = 0
+  $sumAlways = 0
+  $sumCond = 0
   $rows = foreach ($g in $obj.groups) {
     $i++
     $pos = ($g.positions.PSObject.Properties | ForEach-Object { $_.Name }) -join ','
-    $len = 0
-    foreach ($p in $g.positions.PSObject.Properties) { $len += $p.Value.text.Length }
+    $groupOn = ($g.enabled -ne $false)
+    $kws = @()
+    if ($g.PSObject.Properties.Name -contains 'keywords') {
+      $kws = @($g.keywords | Where-Object { $_ -is [string] -and $_ -ne '' })
+    }
+    $hasKw = $kws.Count -gt 0
+
+    $always = 0
+    $cond = 0
+    foreach ($p in $g.positions.PSObject.Properties) {
+      $block = $p.Value
+      if ($block.enabled -eq $false) { continue }        # 注入点关着 → 不计
+      if (-not $block.text) { continue }
+      $len = ([string]$block.text).Length
+      $isUserPoint = ($p.Name -eq 'user.prefix') -or ($p.Name -eq 'user.suffix')
+      if ($isUserPoint -and $hasKw) { $cond += $len } else { $always += $len }
+    }
+    if ($groupOn) { $sumAlways += $always; $sumCond += $cond }
+
     [pscustomobject]@{
       '#'    = $i
       ID     = $g.id
       名称   = $g.name
-      状态   = if ($g.enabled -ne $false) { '开' } else { '关' }
+      状态   = if ($groupOn) { '开' } else { '关' }
       注入点 = $pos
-      字符   = if ($g.enabled -ne $false) { $len } else { '-' }
+      关键词 = if ($hasKw) { $kws.Count } else { '-' }
+      常驻   = if (-not $groupOn) { '-' } elseif ($always) { $always } else { '-' }
+      命中时 = if (-not $groupOn) { '-' } elseif ($cond) { $cond } else { '-' }
     }
   }
   $rows | Format-Table -AutoSize | Out-String | Write-Host
 
   $on = @($obj.groups | Where-Object { $_.enabled -ne $false })
-  $total = 0
-  foreach ($g in $on) { foreach ($p in $g.positions.PSObject.Properties) { $total += $p.Value.text.Length } }
-  Write-Host ("开 {0} / 共 {1} 条，合计注入 {2} 字符（约 {3} token/轮）" -f $on.Count, $obj.groups.Count, $total, [math]::Round($total * 1.4, 0)) -ForegroundColor DarkGray
+  Write-Host ("开 {0} / 共 {1} 条 · 常驻 {2} 字符（约 {3} token/轮）" -f `
+    $on.Count, $obj.groups.Count, $sumAlways, [math]::Round($sumAlways * 1.4, 0)) -ForegroundColor DarkGray
+  if ($sumCond -gt 0) {
+    Write-Host ("                 · 命中关键词时追加 {0} 字符 · 最大 {1} 字符（约 {2} token）" -f `
+      $sumCond, ($sumAlways + $sumCond), [math]::Round(($sumAlways + $sumCond) * 1.4, 0)) -ForegroundColor DarkGray
+  }
   Write-Host "文件: $file" -ForegroundColor DarkGray
 }
 
