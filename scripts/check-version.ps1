@@ -65,13 +65,21 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
 
 $problems = @()
 if ($latestTag -and $latestTag -ne "v$pkgVersion") {
-  $problems += "package.json ($pkgVersion) 与最新 tag ($latestTag) 不一致"
+  $problems += "package.json ($pkgVersion) 与最新本地 tag ($latestTag) 不一致"
 }
 if ($remoteTag -and $remoteTag -ne "v$pkgVersion") {
   $problems += "package.json ($pkgVersion) 与最新 release ($remoteTag) 不一致"
 }
 if ($Expected -and $Expected -ne $pkgVersion) {
   $problems += "package.json ($pkgVersion) 与期望版本 ($Expected) 不一致"
+}
+
+# 本地 tag 过期是最常见的假警报：远端已经有新 tag，本地还没 fetch。
+# 这种情况不该让人去改 package.json，而该先 git fetch --tags。
+if ($latestTag -and $remoteTag -and $latestTag -ne $remoteTag) {
+  $problems += "本地 tag ($latestTag) 与远端 release ($remoteTag) 不一致 —— 很可能只是没 fetch"
+  Write-Host ""
+  Write-Host "先试这个：git fetch --tags" -ForegroundColor Yellow
 }
 
 ""
