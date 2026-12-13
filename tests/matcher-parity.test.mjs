@@ -16,17 +16,16 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { ensurePristine, TMP_ROOT, UPSTREAM_VERSION, REPO as PRISTINE_REPO } from './_pristine.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
-const TMP_ROOT = join(REPO, '.test-tmp');
-const RULES_PS = join(REPO, 'tools', 'dsh-rules.ps1');
 const PATCH_SCRIPT = join(REPO, 'patches', 'reapply-prompt-inject-keywords.ps1');
-const UPSTREAM_VERSION = '0.3.3';
+const RULES_PS = join(REPO, 'tools', 'dsh-rules.ps1');
 
 /** 一批必须三边同答案的句子 */
 const CASES = [

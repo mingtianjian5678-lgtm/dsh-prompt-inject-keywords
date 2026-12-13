@@ -208,31 +208,45 @@ if ($Why) {
     if ($g.PSObject.Properties.Name -contains 'keywords') {
       $kws = @($g.keywords | Where-Object { $_ -is [string] -and $_ -ne '' })
     }
+    $hasKw = $kws.Count -gt 0
     $hit = $null
-    if ($kws.Count -gt 0) {
+    if ($hasKw) {
       $hit = $kws | Where-Object { Test-KeywordMatch -Haystack $text -Keyword $_ } | Select-Object -First 1
-      if (-not $hit) {
-        Write-Host ("  [{0}] 关键词未命中 -> 不注入" -f $gid) -ForegroundColor DarkGray
-        Write-Host ("       词表：{0}" -f ($kws -join ' / ')) -ForegroundColor DarkGray
-        continue
-      }
     }
 
+    # 关键词只作用在 user.prefix / user.suffix 上。
+    # system.* 是【无条件】每轮都注入的 —— 所以「关键词没命中」不等于「整组不注入」。
+    # 早期版本在这里直接 continue，于是混合注入点的组会被误报成「注入 0 字符」，
+    # 而后面的警告又说它无条件注入，前后自相矛盾。
     $points = @()
     $chars = 0
+    $userBlocked = 0          # 因为关键词没命中而跳过的 user.* 字符数
     foreach ($pt in $g.positions.PSObject.Properties) {
       $b = $pt.Value
       if ($b.enabled -eq $false) { continue }
       if (-not $b.text) { continue }
+      $isUserPoint = ($pt.Name -eq 'user.prefix') -or ($pt.Name -eq 'user.suffix')
+      if ($isUserPoint -and $hasKw -and -not $hit) {
+        $userBlocked += ([string]$b.text).Length
+        continue
+      }
       $points += $pt.Name
       $chars += ([string]$b.text).Length
+    }
+
+    # 关键词没命中：先说清 user.* 被挡了，再说 system.* 还在
+    if ($hasKw -and -not $hit) {
+      Write-Host ("  [{0}] 关键词未命中：user.* 不注入（{1} 字符不出现）" -f $gid, $userBlocked) -ForegroundColor DarkGray
+      Write-Host ("       词表：{0}" -f ($kws -join ' / ')) -ForegroundColor DarkGray
     }
     if ($chars -eq 0) {
       Write-Host ("  [{0}] 命中但所有注入点都关着或为空 -> 实际不注入" -f $gid) -ForegroundColor Yellow
       continue
     }
 
-    $reason = if ($hit) { "命中「$hit」" } else { '无条件（没配关键词）' }
+    $reason = if ($hit) { "命中「$hit」" }
+              elseif ($hasKw) { '关键词未命中，但 system.* 仍注入' }
+              else { '无条件（没配关键词）' }
     Write-Host ("  [{0}] {1} -> {2} 字符，注入到 {3}" -f $gid, $reason, $chars, ($points -join ', ')) -ForegroundColor Green
     $injecting += [pscustomobject]@{ id = $gid; chars = $chars; hit = $hit; points = $points }
   }

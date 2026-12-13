@@ -140,6 +140,16 @@ if ($Restore) {
   }
   Write-Host ""
   Write-Host "还原完成。需要重启 DSH 生效；想重新打补丁就再跑一次本脚本（不带 -Restore）。" -ForegroundColor Yellow
+
+  # 备份不全时返回非零：让调用方（install.ps1 -Uninstall 等）知道「这不是干净的还原」。
+  # 早期版本这里照样 exit 0，于是整条链都报成功，而实际还有两处补丁留在文件里。
+  if ($missing.Count -gt 0) {
+    Write-Host ""
+    Write-Host "这次还原是不完整的：$($missing.Count) 个文件没有原始副本，仍带着补丁。" -ForegroundColor Red
+    Write-Host "彻底恢复的办法：重装一次上游包，再决定要不要重新打补丁。" -ForegroundColor Yellow
+    Write-Host "  dsh plugin install @xuezuoys/dsh-prompt-inject@0.3.3" -ForegroundColor DarkGray
+    exit 2
+  }
   exit 0
 }
 
