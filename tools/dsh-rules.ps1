@@ -190,6 +190,21 @@ function Test-KeywordMatch {
   return $Haystack.Contains($needle)
 }
 
+# 模型作用域判断。三处都要用（组循环、混合注入点警告），必须同源，
+# 否则主结论按模型过滤了、警告却还按全量算，两处说法会打架。
+function Test-ModelApplies {
+  param($Group, [string]$ModelKey)
+  if (-not $ModelKey) { return $true }          # 没给 -Model 就不判
+  $all = $false
+  $list = @()
+  if ($Group.PSObject.Properties.Name -contains 'models' -and $Group.models) {
+    $all = ($Group.models.all -eq $true)
+    if ($Group.models.PSObject.Properties.Name -contains 'list') { $list = @($Group.models.list) }
+  }
+  if ($all) { return $true }
+  return ($list -contains $ModelKey)
+}
+
 # ---------- -Why：静态推演「这句话会触发哪些规则」 ----------
 # 不发送任何消息，按与 groupResolver 相同的匹配语义（NFKC + 词边界）跑一遍。
 # 注意两件事：
@@ -210,18 +225,14 @@ if ($Why) {
     }
 
     # 模型作用域：只有给了 -Model 才判
-    if ($Model) {
-      $mAll = $false
+    if (-not (Test-ModelApplies -Group $g -ModelKey $Model)) {
       $mList = @()
-      if ($g.PSObject.Properties.Name -contains 'models' -and $g.models) {
-        $mAll = ($g.models.all -eq $true)
-        if ($g.models.PSObject.Properties.Name -contains 'list') { $mList = @($g.models.list) }
+      if ($g.PSObject.Properties.Name -contains 'models' -and $g.models -and ($g.models.PSObject.Properties.Name -contains 'list')) {
+        $mList = @($g.models.list)
       }
-      if (-not $mAll -and ($mList -notcontains $Model)) {
-        Write-Host ("  [{0}] 不在模型 $Model 的作用范围内 -> 不注入" -f $gid) -ForegroundColor DarkGray
-        Write-Host ("       该组限定: {1}" -f $gid, $(if ($mList.Count) { $mList -join ', ' } else { '（空列表 = 不适用任何模型）' })) -ForegroundColor DarkGray
-        continue
-      }
+      Write-Host ("  [{0}] 不在模型 {1} 的作用范围内 -> 不注入" -f $gid, $Model) -ForegroundColor DarkGray
+      Write-Host ("       该组限定: {1}" -f $gid, $(if ($mList.Count) { $mList -join ', ' } else { '（空列表 = 不适用任何模型）' })) -ForegroundColor DarkGray
+      continue
     }
 
     $kws = @()
@@ -285,6 +296,8 @@ if ($Why) {
   $mixed = @()
   foreach ($g in $rules.groups) {
     if ($g.enabled -eq $false) { continue }
+    # 这条警告也要按模型过滤：否则主结论排除了某个组，警告还说它在注入
+    if (-not (Test-ModelApplies -Group $g -ModelKey $Model)) { continue }
     $hasKw = ($g.PSObject.Properties.Name -contains 'keywords') -and @($g.keywords | Where-Object { $_ }).Count -gt 0
     if (-not $hasKw) { continue }
     $sys = @()
