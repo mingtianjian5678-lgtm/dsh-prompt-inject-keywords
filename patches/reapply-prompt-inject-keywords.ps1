@@ -5,13 +5,16 @@
 # 为什么需要它：这是对第三方包的本地改动，npm 一升级整包覆盖，补丁全没了。
 # 每次升级完 dsh-prompt-inject，跑一遍这个脚本就能恢复。
 #
-# 补丁四处（缺任何一处，功能都会静默退化）：
+# 补丁五处（缺任何一处，功能都会静默退化）：
 #   ① groupConfig.js     —— normalizeGroups 保留 keywords（读盘时不被规整掉）
 #   ② configValidation.js —— validateGroups 保留 keywords + 校验
 #                            **这处最容易漏**：用上游设置页保存一次，走的就是这个函数，
 #                            它也白名单重建，漏了就等于「保存一次，条件触发变无条件」
 #   ③ groupResolver.js   —— 新增 resolveSlotWithKeywords()，按本轮用户文本过滤
 #   ④ sessionInjector.js —— import 新函数 + 在 agent/pre-step 里取最后一条 user 消息传进去
+#   ⑤ client.js          —— sanitizeGroups 保留 keywords
+#                            **这处最隐蔽**：官方设置页读数据先过 sanitizeGroups，它重建时不带
+#                            keywords，保存时自然也不发出去 —— 服务端 validateGroups 再完整也救不回来。
 #
 # 只作用于 user.prefix / user.suffix：system 段在「组装 system → agent/pre-step」里
 # 更早求值，拿不到当轮用户消息，这在官方 agent loop 顺序上做不到。
@@ -57,7 +60,7 @@ function Write-Text($p, $t) { [System.IO.File]::WriteAllText($p, $t, $utf8) }
 $pkgPath = Join-Path $Dir 'package.json'
 $upstreamVersion = if (Test-Path $pkgPath) { (Read-Text $pkgPath | ConvertFrom-Json).version } else { '未知' }
 
-$targets = @('groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js')
+$targets = @('groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js', 'client.js')
 $originals = @{}
 $patched = @{}
 $actions = @()
@@ -249,9 +252,52 @@ if ($patched['sessionInjector.js'] -match 'resolveSlotWithKeywords') {
   if ($okSi) { $patched['sessionInjector.js'] = $si; $actions += "④ sessionInjector.js 已打补丁" }
 }
 
+# ---------- ⑤ client.js：sanitizeGroups 保留 keywords ----------
+# 官方设置页读数据先过 sanitizeGroups，它重建组对象时不含 keywords；
+# 保存时自然也不会把关键词发出去，服务端 validateGroups 再完整也救不回来。
+if ($patched['client.js'] -match 'const sourceKeywords = Array\.isArray') {
+  $actions += "⑤ client.js        已打过，跳过"
+} else {
+  $cl = $patched['client.js']
+  $okCl = $true
+
+  # 5a. 在 sourceModels 之后插入 keywords 规整
+  if ($cl -notmatch 'const sourceKeywords = Array\.isArray') {
+    # 末尾 `n 必须带：pattern 吃掉了换行，不补会和下一行拼起来
+    $kwCalc = @'
+    const sourceModels = source.models !== null && typeof source.models === 'object' && !Array.isArray(source.models) ? source.models : {}
+    // 本机补丁：keywords 是条件触发字段，sanitizeGroups 重建时必须一起带出去。
+    // 不加这里，官方设置页读一次再保存，关键词就静默消失了。
+    const sourceKeywords = Array.isArray(source.keywords) ? source.keywords : []
+    const keywords = []
+    for (const item of sourceKeywords) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (trimmed === '' || keywords.includes(trimmed)) continue
+      keywords.push(trimmed)
+      if (keywords.length >= 50) break
+    }
+'@ + "`n"
+    $next = [regex]::Replace($cl, '(?m)^\s*const sourceModels = source\.models[^\n]*\n', $kwCalc, 1)
+    if ($next -eq $cl) { $okCl = $false; $failures += "⑤ client.js 找不到 sourceModels 锚点" } else { $cl = $next }
+  }
+
+  # 5b. 组对象里带上 keywords（沿用 enabled 那行的缩进）
+  if ($cl -notmatch '(?m)^\s+keywords,\s*$') {
+    $next = [regex]::Replace($cl, '(?m)^(\s*)(enabled: source\.enabled !== false,)[ \t]*\n', "`$1`$2`n`$1keywords,`n", 1)
+    if ($next -eq $cl) { $okCl = $false; $failures += "⑤ client.js 找不到 enabled 锚点" } else { $cl = $next }
+  }
+
+  if ($okCl -and $cl -notmatch '(?m)^\s+keywords,\s*$') {
+    $okCl = $false
+    $failures += "⑤ client.js 加了 keywords 字段但没落到位"
+  }
+
+  if ($okCl) { $patched['client.js'] = $cl; $actions += "⑤ client.js        已打补丁" }
+}
+
 # ---------- 有任何失配就整体放弃 ----------
-if ($failures.Count -gt 0) {
-  Write-Host "上游结构与预期不符，未写入任何文件：" -ForegroundColor Red
+if ($failures.Count -gt 0) {  Write-Host "上游结构与预期不符，未写入任何文件：" -ForegroundColor Red
   $failures | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
   Write-Host ""
   Write-Host "上游版本：$upstreamVersion。补丁是按 0.3.3 的结构写的；结构变了需要人工核对。" -ForegroundColor DarkGray
@@ -265,7 +311,7 @@ if ($changed.Count -eq 0) {
   Write-Host ""
   $actions | ForEach-Object { Write-Host "  $_" }
   Write-Host ""
-  Write-Host "四处补丁都已就位，无需改动（上游版本 $upstreamVersion）。" -ForegroundColor Green
+  Write-Host "五处补丁都已就位，无需改动（上游版本 $upstreamVersion）。" -ForegroundColor Green
   exit 0
 }
 
@@ -309,5 +355,5 @@ if ($bad.Count -gt 0) {
 }
 
 Write-Host ""
-Write-Host "四处补丁就位，语法通过（上游版本 $upstreamVersion）。" -ForegroundColor Green
+Write-Host "五处补丁就位，语法通过（上游版本 $upstreamVersion）。" -ForegroundColor Green
 Write-Host "生效需要重启 DSH；rules.json 里带 keywords 的组会按本轮用户消息决定是否注入。" -ForegroundColor DarkGray

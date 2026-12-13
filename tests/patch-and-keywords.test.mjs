@@ -31,7 +31,7 @@ const REPO = dirname(HERE);
 const TMP_ROOT = join(REPO, '.test-tmp');
 const PATCH_SCRIPT = join(REPO, 'patches', 'reapply-prompt-inject-keywords.ps1');
 const UPSTREAM_VERSION = '0.3.3';
-const FOUR_FILES = ['groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js'];
+const FIVE_FILES = ['groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js', 'client.js'];
 
 /** 用 pwsh 从 npm registry 拉一份 pristine 并解压到 .test-tmp */
 function fetchPristine() {
@@ -108,7 +108,7 @@ describe('补丁脚本（在 pristine 上）', { skip: SKIP }, () => {
     }
   });
 
-  test('一次打齐四处补丁，四个文件都被备份，且生成代码语法正确', () => {
+  test('一次打齐五处补丁，五个文件都被备份，且生成代码语法正确', () => {
     const c = makeCopy();
     try {
       const r = runPatch(c.pkg);
@@ -133,15 +133,15 @@ describe('补丁脚本（在 pristine 上）', { skip: SKIP }, () => {
       const backups = readdirSync(c.pkg).filter((n) => n.startsWith('_orig-'));
       assert.equal(backups.length, 1, '应恰好生成一个 _orig-<时间戳> 备份目录');
       const backed = readdirSync(join(c.pkg, backups[0])).sort();
-      assert.deepEqual(backed, [...FOUR_FILES].sort(), '四个文件都应被备份');
+      assert.deepEqual(backed, [...FIVE_FILES].sort(), '五个文件都应被备份');
 
       // 备份内容应是 pristine 原文
       const beforeCv = readFileSync(join(PRISTINE, 'lib', 'configValidation.js'), 'utf8');
       const backupCv = readFileSync(join(c.pkg, backups[0], 'configValidation.js'), 'utf8');
       assert.equal(backupCv, beforeCv, '备份应是未打补丁的原文');
 
-      // 四个文件语法都要过
-      for (const name of FOUR_FILES) {
+      // 五个文件语法都要过
+      for (const name of FIVE_FILES) {
         execFileSync('node', ['--check', join(c.lib, name)], { stdio: 'ignore' });
       }
     } finally {
@@ -153,13 +153,13 @@ describe('补丁脚本（在 pristine 上）', { skip: SKIP }, () => {
     const c = makeCopy();
     try {
       assert.equal(runPatch(c.pkg).code, 0);
-      const before = FOUR_FILES.map((n) => read(c.lib, n));
+      const before = FIVE_FILES.map((n) => read(c.lib, n));
 
       const r2 = runPatch(c.pkg);
       assert.equal(r2.code, 0);
       assert.match(r2.out, /无需改动/, '第二次应报「无需改动」');
 
-      const after = FOUR_FILES.map((n) => read(c.lib, n));
+      const after = FIVE_FILES.map((n) => read(c.lib, n));
       assert.deepEqual(after, before, '重复跑不应改动文件内容');
 
       const backups = readdirSync(c.pkg).filter((n) => n.startsWith('_orig-'));
@@ -305,5 +305,33 @@ describe('关键词行为（在打好的补丁上）', { skip: SKIP }, () => {
     ]);
     assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '帮我装个东西'), 'ALWAYS\n\nKW');
     assert.equal(resolveSlotWithKeywords(groups, 'user.prefix', null, '不相干'), 'ALWAYS');
+  });
+
+  test('官方设置页往返：sanitizeGroups 读入 → validateGroups 保存，关键词仍在', () => {
+    // 这是最容易漏的那条链路。上游 client.js 的 sanitizeGroups 也是白名单重建：
+    // rules.json 有关键词 → 设置页读入 → 它重建组对象 → 保存时根本不会把关键词发出去
+    // → 服务端 validateGroups 再完整也救不回来。所以两处都得保住。
+    const src = read(c.lib, 'client.js');
+    const start = src.indexOf('function sanitizeGroups(groups) {');
+    assert.ok(start > 0, 'client.js 里应能找到 sanitizeGroups');
+    const marker = src.indexOf('/** 一个组勾选的模型键列表', start);
+    assert.ok(marker > start, '应能用下一个函数名作边界');
+    const fnSrc = src.slice(start, marker).trimEnd();
+    const INJECT_POINTS = [{ key: 'user.prefix' }, { key: 'system.last' }];
+    const sanitizeGroups = new Function('INJECT_POINTS', `${fnSrc}\nreturn sanitizeGroups;`)(INJECT_POINTS);
+
+    const fromDisk = [{
+      id: 'kw', name: 'KW', enabled: true,
+      keywords: ['  装个  ', 'install', '', '装个'],
+      models: { all: true, list: [] },
+      positions: { 'user.prefix': { enabled: true, text: 'X' } },
+    }];
+
+    const afterClient = sanitizeGroups(fromDisk);
+    assert.deepEqual(afterClient[0].keywords, ['装个', 'install'], '客户端读入时就要保住（trim/去重/去空）');
+
+    const afterServer = validateGroups(afterClient);
+    assert.deepEqual(afterServer.issues, []);
+    assert.deepEqual(afterServer.groups[0].keywords, ['装个', 'install'], '服务端保存后仍应在');
   });
 });
