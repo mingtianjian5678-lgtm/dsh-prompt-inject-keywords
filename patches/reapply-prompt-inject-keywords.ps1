@@ -161,9 +161,12 @@ function validateModels
   if (-not $cvHasField) {
     if ($cv -notmatch 'const keywords = validateKeywords\(') {
       if ($cv -match 'const positions = validatePositions') {
-        $cv = [regex]::Replace($cv, '(?s)(const positions = validatePositions\([^\n]*\n)', @'
+        # 注意末尾的 `n：pattern 把 validatePositions 那行的换行一起吃掉了，
+        # 注入内容必须自己把它带回来，否则会和下一行 if (...) return null 拼成一行。
+        $kwLine = @'
 $1  const keywords = validateKeywords(value.keywords, `${path}.keywords`, issues, dropped)
-'@, 1)
+'@ + "`n"
+        $cv = [regex]::Replace($cv, '(?s)(const positions = validatePositions\([^\n]*\n)', $kwLine, 1)
       } else { $okCv = $false; $failures += "② configValidation.js 找不到 validatePositions 调用" }
     }
     if ($cv -match '(?s)    enabled: value\.enabled === true,\n    models,') {

@@ -15,7 +15,7 @@
 | 本补丁针对版本 | **0.3.3** |
 | 上游许可证 | MIT — Copyright (c) 2026 xuezuoys（全文见 `LICENSE-UPSTREAM`）|
 
-**本仓库不含上游源码**。补丁脚本在自己的机器上就地改你已装的那份，改的是三个文件；原始文件会被备份到上游包目录的 `_orig-<日期>/`。
+**本仓库不含上游源码**。补丁脚本在自己的机器上就地改你已装的那份，改的是四个文件；原始文件会被备份到上游包目录的 `_orig-<日期>/`。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ## 补丁改了什么
 
-三个文件，全部在 `dsh-prompt-inject/lib/` 下：
+四个文件，全部在 `dsh-prompt-inject/lib/` 下：
 
 | 文件 | 改动 | 为什么必须改 |
 |---|---|---|
@@ -63,7 +63,7 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
      -Dir "C:\path\to\dsh-prompt-inject"
 ```
 
-脚本**幂等**：已打过就报「已打过」，不会叠加。打完自动跑 `node --check` 校验三个文件。
+脚本**幂等**：已打过就报「已打过」，不会叠加。打完自动跑 `node --check` 校验四个文件。
 
 ### 2. 给组配上关键词
 
@@ -99,7 +99,7 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
 
 ## 上游升级之后
 
-npm 一升级，`node_modules` 里那三个文件会被整包覆盖，补丁全没。
+npm 一升级，`node_modules` 里那四个文件会被整包覆盖，补丁全没。
 
 **每次升级 `dsh-prompt-inject` 后重跑第 1 步**即可。建议把这一步写进你的升级清单（或者用 [规则三这类升级前检查]）。
 
