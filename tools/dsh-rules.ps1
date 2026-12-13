@@ -13,7 +13,7 @@
 #   .\dsh-rules.ps1 -Why "帮我装个插件"   诊断这句话会命中哪些规则、为什么
 #
 # -Why 的意义：关键词规则出问题时，原本只能重启 DSH、发一条消息、再凭感觉判断。
-# 它不发送任何消息，只按同一套匹配逻辑（小写包含）静态推演一遍，把结论摊开。
+# 它不发送任何消息，按与 groupResolver 同一套语义（NFKC 归一 + 英文词边界）静态推演一遍。
 
 param(
   [string]$On,
@@ -21,7 +21,9 @@ param(
   [string]$Only,
   [switch]$OnAll,
   [switch]$OffAll,
-  [string]$Why
+  [string]$Why,
+  # 可选：-Why 时按某个 provider/model 判断模型作用域。不给就跳过并说明「未检查」。
+  [string]$Model
 )
 
 $ErrorActionPreference = 'Stop'
@@ -189,7 +191,10 @@ function Test-KeywordMatch {
 }
 
 # ---------- -Why：静态推演「这句话会触发哪些规则」 ----------
-# 不发送任何消息，只按与 groupResolver 相同的匹配语义（toLowerCase + includes）跑一遍。
+# 不发送任何消息，按与 groupResolver 相同的匹配语义（NFKC + 词边界）跑一遍。
+# 注意两件事：
+#   · 关键词只作用在 user.* 上，system.* 永远无条件注入 —— 混合注入点要分开算
+#   · 模型作用域没有检查（见下面输出的说明）
 if ($Why) {
   $text = Convert-MatchText $Why
   Write-Host "诊断：" -NoNewline
@@ -202,6 +207,21 @@ if ($Why) {
     if ($g.enabled -eq $false) {
       Write-Host ("  [{0}] 关着 -> 不注入" -f $gid) -ForegroundColor DarkGray
       continue
+    }
+
+    # 模型作用域：只有给了 -Model 才判
+    if ($Model) {
+      $mAll = $false
+      $mList = @()
+      if ($g.PSObject.Properties.Name -contains 'models' -and $g.models) {
+        $mAll = ($g.models.all -eq $true)
+        if ($g.models.PSObject.Properties.Name -contains 'list') { $mList = @($g.models.list) }
+      }
+      if (-not $mAll -and ($mList -notcontains $Model)) {
+        Write-Host ("  [{0}] 不在模型 $Model 的作用范围内 -> 不注入" -f $gid) -ForegroundColor DarkGray
+        Write-Host ("       该组限定: {1}" -f $gid, $(if ($mList.Count) { $mList -join ', ' } else { '（空列表 = 不适用任何模型）' })) -ForegroundColor DarkGray
+        continue
+      }
     }
 
     $kws = @()
@@ -275,6 +295,14 @@ if ($Why) {
     }
     if ($sys.Count -gt 0) { $mixed += [pscustomobject]@{ id = $g.id; points = $sys } }
   }
+  # 模型作用域：本脚本不检查（需要 provider/model 才能判）
+  Write-Host ""
+  if ($Model) {
+    Write-Host "说明：已按模型 $Model 判断作用域（-Model 指定）。" -ForegroundColor DarkGray
+  } else {
+    Write-Host "说明：以上未检查模型作用域。加 -Model provider/model 可按模型判断。" -ForegroundColor DarkGray
+  }
+
   if ($mixed.Count -gt 0) {
     Write-Host ""
     Write-Host "注意：下面这些组配了关键词，但正文同时放在 system.* 上。" -ForegroundColor Yellow
