@@ -10,13 +10,18 @@
 #   .\dsh-rules.ps1 -Only project-first  只留这一条，其余全关
 #   .\dsh-rules.ps1 -OffAll              全关（规则层清空）
 #   .\dsh-rules.ps1 -OnAll               全开
+#   .\dsh-rules.ps1 -Why "帮我装个插件"   诊断这句话会命中哪些规则、为什么
+#
+# -Why 的意义：关键词规则出问题时，原本只能重启 DSH、发一条消息、再凭感觉判断。
+# 它不发送任何消息，只按同一套匹配逻辑（小写包含）静态推演一遍，把结论摊开。
 
 param(
   [string]$On,
   [string]$Off,
   [string]$Only,
   [switch]$OnAll,
-  [switch]$OffAll
+  [switch]$OffAll,
+  [string]$Why
 )
 
 $ErrorActionPreference = 'Stop'
@@ -129,6 +134,91 @@ $lock = Acquire-RulesLock
 try {
 
 $rules = Load-Rules
+
+# ---------- -Why：静态推演「这句话会触发哪些规则」 ----------
+# 不发送任何消息，只按与 groupResolver 相同的匹配语义（toLowerCase + includes）跑一遍。
+if ($Why) {
+  $text = $Why.ToLower()
+  Write-Host "诊断：" -NoNewline
+  Write-Host $Why -ForegroundColor White
+  Write-Host ""
+
+  $injecting = @()
+  foreach ($g in $rules.groups) {
+    $gid = [string]$g.id
+    if ($g.enabled -eq $false) {
+      Write-Host ("  [{0}] 关着 -> 不注入" -f $gid) -ForegroundColor DarkGray
+      continue
+    }
+
+    $kws = @()
+    if ($g.PSObject.Properties.Name -contains 'keywords') {
+      $kws = @($g.keywords | Where-Object { $_ -is [string] -and $_ -ne '' })
+    }
+    $hit = $null
+    if ($kws.Count -gt 0) {
+      $hit = $kws | Where-Object { $text.Contains($_.ToLower()) } | Select-Object -First 1
+      if (-not $hit) {
+        Write-Host ("  [{0}] 关键词未命中 -> 不注入" -f $gid) -ForegroundColor DarkGray
+        Write-Host ("       词表：{0}" -f ($kws -join ' / ')) -ForegroundColor DarkGray
+        continue
+      }
+    }
+
+    $points = @()
+    $chars = 0
+    foreach ($pt in $g.positions.PSObject.Properties) {
+      $b = $pt.Value
+      if ($b.enabled -eq $false) { continue }
+      if (-not $b.text) { continue }
+      $points += $pt.Name
+      $chars += ([string]$b.text).Length
+    }
+    if ($chars -eq 0) {
+      Write-Host ("  [{0}] 命中但所有注入点都关着或为空 -> 实际不注入" -f $gid) -ForegroundColor Yellow
+      continue
+    }
+
+    $reason = if ($hit) { "命中「$hit」" } else { '无条件（没配关键词）' }
+    Write-Host ("  [{0}] {1} -> {2} 字符，注入到 {3}" -f $gid, $reason, $chars, ($points -join ', ')) -ForegroundColor Green
+    $injecting += [pscustomobject]@{ id = $gid; chars = $chars; hit = $hit; points = $points }
+  }
+
+  Write-Host ""
+  if ($injecting.Count -eq 0) {
+    Write-Host "结论：这句话不会触发任何规则，注入 0 字符。" -ForegroundColor Yellow
+  } else {
+    $total = [int](($injecting | Measure-Object -Property chars -Sum).Sum)
+    $cond = @($injecting | Where-Object { $_.hit }).Count
+    $always = $injecting.Count - $cond
+    Write-Host ("结论：注入 {0} 组（常驻 {1} + 命中 {2}），合计 {3} 字符，约 {4} token。" -f `
+      $injecting.Count, $always, $cond, $total, [math]::Round($total * 1.4)) -ForegroundColor Cyan
+  }
+
+  $mixed = @()
+  foreach ($g in $rules.groups) {
+    if ($g.enabled -eq $false) { continue }
+    $hasKw = ($g.PSObject.Properties.Name -contains 'keywords') -and @($g.keywords | Where-Object { $_ }).Count -gt 0
+    if (-not $hasKw) { continue }
+    $sys = @()
+    foreach ($pt in $g.positions.PSObject.Properties) {
+      $b = $pt.Value
+      if ($b.enabled -eq $false -or -not $b.text) { continue }
+      if ($pt.Name -like 'system.*') { $sys += $pt.Name }
+    }
+    if ($sys.Count -gt 0) { $mixed += [pscustomobject]@{ id = $g.id; points = $sys } }
+  }
+  if ($mixed.Count -gt 0) {
+    Write-Host ""
+    Write-Host "注意：下面这些组配了关键词，但正文同时放在 system.* 上。" -ForegroundColor Yellow
+    Write-Host "关键词只对 user.prefix / user.suffix 生效，system.* 那些是【无条件】每轮都注入的：" -ForegroundColor Yellow
+    foreach ($m in $mixed) {
+      Write-Host ("  {0} <- {1}" -f $m.id, ($m.points -join ', ')) -ForegroundColor Yellow
+    }
+  }
+
+  exit 0
+}
 # 记下改动前的开关状态：冲突时要靠它分辨"谁是老住户（该让位）"和"谁是本次要开的"
 $originalState = @{}
 foreach ($g in $rules.groups) { $originalState[$g.id] = ($g.enabled -ne $false) }

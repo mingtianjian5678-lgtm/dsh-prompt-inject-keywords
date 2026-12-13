@@ -30,7 +30,13 @@
 #   pwsh -File reapply-prompt-inject-keywords.ps1 -Dir "C:\path\to\dsh-prompt-inject"
 
 param(
-  [string]$Dir = ""
+  [string]$Dir = "",
+  # 只检查五处补丁的状态，不改任何文件。上游升级后先用这个看现状。
+  [switch]$Check,
+  # 列出可用的 _orig-* 备份，不动文件。
+  [switch]$Status,
+  # 从最新的 _orig-* 备份还原被补丁改过的文件。
+  [switch]$Restore
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +57,91 @@ if (-not $Dir) {
 
 $lib = Join-Path $Dir 'lib'
 if (-not (Test-Path $lib)) { Write-Host "找不到 $lib" -ForegroundColor Red; exit 1 }
+
+# ---------- 只读模式：-Check / -Status ----------
+# 这三种模式都不写文件，可以随时安全地跑。
+$allFiles = @('groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js', 'client.js')
+
+if ($Status -or $Check) {
+  if ($Check) {
+    Write-Host ""
+    Write-Host "补丁状态（$Dir）" -ForegroundColor Cyan
+    $marks = @{
+      'groupConfig.js'      = 'keywords,'
+      'configValidation.js' = 'validateKeywords'
+      'groupResolver.js'    = 'resolveSlotWithKeywords'
+      'sessionInjector.js'  = 'resolveSlotWithKeywords'
+      'client.js'           = 'const sourceKeywords = Array.isArray'
+    }
+    $done = 0
+    foreach ($name in $allFiles) {
+      $path = Join-Path $lib $name
+      if (-not (Test-Path $path)) {
+        Write-Host ("  {0,-22} 缺文件" -f $name) -ForegroundColor Red
+        continue
+      }
+      $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+      $ok = $text -match [regex]::Escape($marks[$name])
+      if ($ok) { $done += 1 }
+      Write-Host ("  {0,-22} {1}" -f $name, $(if ($ok) { '已打补丁' } else { '未打补丁' })) -ForegroundColor $(if ($ok) { 'Green' } else { 'Yellow' })
+    }
+    Write-Host ""
+    Write-Host ("{0} / {1} 处已就位。" -f $done, $allFiles.Count) -ForegroundColor $(if ($done -eq $allFiles.Count) { 'Green' } else { 'Yellow' })
+    if ($done -lt $allFiles.Count) {
+      Write-Host "补全：pwsh -File $($MyInvocation.MyCommand.Name) -Dir `"$Dir`"" -ForegroundColor DarkGray
+    }
+  }
+
+  $backups = @(Get-ChildItem $Dir -Directory -Filter '_orig-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+  Write-Host ""
+  if ($backups.Count -eq 0) {
+    Write-Host "没有备份目录（从未打过补丁，或备份被手动清掉了）。" -ForegroundColor DarkGray
+  } else {
+    Write-Host "可用备份（新 → 旧）：" -ForegroundColor Cyan
+    foreach ($b in $backups) {
+      $files = @(Get-ChildItem $b.FullName -File | Select-Object -ExpandProperty Name)
+      Write-Host ("  {0}  [{1} 个文件] {2}" -f $b.Name, $files.Count, ($files -join ', ')) -ForegroundColor DarkGray
+    }
+    Write-Host ""
+    Write-Host "还原最新一份：pwsh -File $($MyInvocation.MyCommand.Name) -Dir `"$Dir`" -Restore" -ForegroundColor DarkGray
+  }
+  exit 0
+}
+
+# ---------- 还原：-Restore ----------
+if ($Restore) {
+  $backups = @(Get-ChildItem $Dir -Directory -Filter '_orig-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+  if ($backups.Count -eq 0) {
+    Write-Host "没有可用的 _orig-* 备份，无从还原。" -ForegroundColor Red
+    exit 1
+  }
+  $latest = $backups[0]
+  $files = @(Get-ChildItem $latest.FullName -File)
+  if ($files.Count -eq 0) {
+    Write-Host "备份目录是空的：$($latest.FullName)" -ForegroundColor Red
+    exit 1
+  }
+
+  # 备份可能不全（早期版本只备份了三个文件）。不全时说清楚，别让人以为还原干净了。
+  $missing = @($allFiles | Where-Object { $files.Name -notcontains $_ })
+  if ($missing.Count -gt 0) {
+    Write-Host ""
+    Write-Host "注意：$($latest.Name) 只含 $($files.Count) 个文件，缺 $($missing.Count) 个：" -ForegroundColor Yellow
+    Write-Host ("  {0}" -f ($missing -join ', ')) -ForegroundColor Yellow
+    Write-Host "还原后这些文件仍带着补丁（它们没有可还原的原始副本）。" -ForegroundColor Yellow
+  }
+
+  Write-Host ""
+  Write-Host "从 $($latest.Name) 还原：$($files.Count) 个文件" -ForegroundColor Cyan
+  foreach ($f in $files) {
+    $target = Join-Path $lib $f.Name
+    [System.IO.File]::WriteAllText($target, [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host ("  已还原 {0}" -f $f.Name) -ForegroundColor Green
+  }
+  Write-Host ""
+  Write-Host "还原完成。需要重启 DSH 生效；想重新打补丁就再跑一次本脚本（不带 -Restore）。" -ForegroundColor Yellow
+  exit 0
+}
 
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Read-Text($p) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) }
