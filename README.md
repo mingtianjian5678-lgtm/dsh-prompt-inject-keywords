@@ -104,6 +104,9 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
 
 完整可跑的样例见 [`examples/rules.with-keywords.json`](examples/rules.with-keywords.json)。
 
+规则文案本身也有一份范本：[`examples/rule-locate-first.md`](examples/rule-locate-first.md) —— 「先定位再动手」，
+里面写了为什么单独强调「不许靠记忆」、判据为什么要加「有实际输出撑着」。
+
 ### 3. 重启 DSH
 
 补丁改的是已加载的模块，必须重启才会用上新代码。
@@ -171,6 +174,7 @@ patches/     reapply-prompt-inject-keywords.ps1   补丁脚本（幂等）
 plugin/      dsh-rules-panel/                     设置页开关 + 编辑器插件
 tools/       dsh-rules.ps1 / 规则开关.cmd          命令行开关（同注入点给提示）
 examples/    rules.with-keywords.json             带 keywords 的配置样例
+             rule-locate-first.md                规则范本：先定位再动手（含「不许靠记忆」）
 docs/        原理说明.md                          时序、边界、为什么只能这样
 LICENSE      MIT（本仓库部分）
 LICENSE-UPSTREAM  上游 MIT 全文与版权声明
