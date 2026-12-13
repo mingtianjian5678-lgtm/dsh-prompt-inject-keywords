@@ -141,9 +141,9 @@ Select-String -Path "...\dsh-prompt-inject\lib\groupResolver.js" -Pattern 'resol
 .\dsh-rules.ps1 -OnAll                # 全开
 ```
 
-**它带一道注入点冲突闸**：注入点是「一个组一份」的独占资源，两个组同时开在同一个点，`dsh-prompt-inject` 只会认一个。脚本在落盘前会把所有「将要生效」的组按注入点归拢一遍，撞了就拒绝写入、指出谁是原本开着的那条、给出该关哪一条的命令，然后退出码 2 且文件不动。
+**多个组可以共用一个注入点** —— 上游 `resolveSlot` 是 `parts.push(...)` + `parts.join('\n\n')`，同注入点的正文会**按组顺序用空行拼接**。脚本落盘后只给一条提示（「以下注入点有多个组共用」），不阻止保存。
 
-批量操作（`-OnAll`）尤其需要这道闸 —— 一次引入多个新增项时，只查单项的检查必然漏。
+早期版本把这里写成「冲突闸」并 `exit 2` 拒绝写入，那是**误判**：上游会拼接，同注入点多组是合法且常见的用法。
 
 ---
 
@@ -152,7 +152,7 @@ Select-String -Path "...\dsh-prompt-inject\lib\groupResolver.js" -Pattern 'resol
 ```
 patches/     reapply-prompt-inject-keywords.ps1   补丁脚本（幂等）
 plugin/      dsh-rules-panel/                     设置页开关 + 编辑器插件
-tools/       dsh-rules.ps1 / 规则开关.cmd          命令行开关（带冲突闸）
+tools/       dsh-rules.ps1 / 规则开关.cmd          命令行开关（同注入点给提示）
 examples/    rules.with-keywords.json             带 keywords 的配置样例
 docs/        原理说明.md                          时序、边界、为什么只能这样
 LICENSE      MIT（本仓库部分）

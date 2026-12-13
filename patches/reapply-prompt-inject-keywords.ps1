@@ -5,13 +5,22 @@
 # 为什么需要它：这是对第三方包的本地改动，npm 一升级整包覆盖，补丁全没了。
 # 每次升级完 dsh-prompt-inject，跑一遍这个脚本就能恢复。
 #
-# 补丁三处：
-#   ① groupConfig.js    —— normalizeGroups 保留 keywords 字段（否则写进 rules.json 会被规整掉）
-#   ② groupResolver.js  —— 新增 resolveSlotWithKeywords()，按本轮用户文本过滤
-#   ③ sessionInjector.js —— import 新函数 + 在 agent/pre-step 里取最后一条 user 消息传进去
+# 补丁四处（缺任何一处，功能都会静默退化）：
+#   ① groupConfig.js     —— normalizeGroups 保留 keywords（读盘时不被规整掉）
+#   ② configValidation.js —— validateGroups 保留 keywords + 校验
+#                            **这处最容易漏**：用上游设置页保存一次，走的就是这个函数，
+#                            它也白名单重建，漏了就等于「保存一次，条件触发变无条件」
+#   ③ groupResolver.js   —— 新增 resolveSlotWithKeywords()，按本轮用户文本过滤
+#   ④ sessionInjector.js —— import 新函数 + 在 agent/pre-step 里取最后一条 user 消息传进去
 #
-# 只作用于 user.prefix / user.suffix：system 段在「组装 system → agent/pre-step」里更早求值，
-# 拿不到当轮用户消息，这在官方 agent loop 顺序上做不到。
+# 只作用于 user.prefix / user.suffix：system 段在「组装 system → agent/pre-step」里
+# 更早求值，拿不到当轮用户消息，这在官方 agent loop 顺序上做不到。
+#
+# 安全策略（本版新增）：
+#   · 动手前把四个文件原样备份到 <包目录>\_orig-<时间戳>\
+#   · 所有替换先在内存里做完，逐个校验，**全部成功才落盘**（不留半套修改）
+#   · 已打过的文件跳过，不重复叠加
+#   · 有任何一处结构失配 → 报出来，一个文件都不写
 #
 # 用法：
 #   pwsh -File reapply-prompt-inject-keywords.ps1
@@ -44,14 +53,35 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Read-Text($p) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) }
 function Write-Text($p, $t) { [System.IO.File]::WriteAllText($p, $t, $utf8) }
 
-$report = @()
+# ---------- 先记下上游版本，方便判断补丁是针对哪版的 ----------
+$pkgPath = Join-Path $Dir 'package.json'
+$upstreamVersion = if (Test-Path $pkgPath) { (Read-Text $pkgPath | ConvertFrom-Json).version } else { '未知' }
 
-# ---------- ① groupConfig.js：保留 keywords ----------
-$p = Join-Path $lib 'groupConfig.js'
-$t = Read-Text $p
-if ($t -match 'keywords,') {
-  $report += "① groupConfig.js 已打过"
-} elseif ($t -match '(?s)const models = source\.models.*?result\.push\(\{\s*id,\s*name:[^\n]*\n\s*enabled: source\.enabled !== false,') {
+$targets = @('groupConfig.js', 'configValidation.js', 'groupResolver.js', 'sessionInjector.js')
+$originals = @{}
+$patched = @{}
+$actions = @()
+$failures = @()
+
+foreach ($name in $targets) {
+  $path = Join-Path $lib $name
+  if (-not (Test-Path $path)) { $failures += "缺少文件 $name"; continue }
+  $originals[$name] = Read-Text $path
+  $patched[$name] = $originals[$name]
+}
+
+if ($failures.Count -gt 0) {
+  Write-Host "上游结构与预期不符：" -ForegroundColor Red
+  $failures | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+  Write-Host "（一个文件都没动）" -ForegroundColor DarkGray
+  exit 1
+}
+
+# ---------- ① groupConfig.js：normalizeGroups 保留 keywords ----------
+if ($patched['groupConfig.js'] -match 'keywords,') {
+  $actions += "① groupConfig.js  已打过，跳过"
+} else {
+  $pattern = '(?s)    const models = source\.models[^\n]*\n    result\.push\(\{\s*\n      id,\s*\n      name:[^\n]*\n      enabled: source\.enabled !== false,'
   $inject = @'
     const models = source.models !== null && typeof source.models === 'object' && !Array.isArray(source.models) ? source.models : {}
     // keywords 是本机补丁加的条件触发字段（重新应用见 reapply-prompt-inject-keywords.ps1）。
@@ -64,23 +94,95 @@ if ($t -match 'keywords,') {
       enabled: source.enabled !== false,
       keywords,
 '@
-  $t2 = [regex]::Replace($t, '(?s)    const models = source\.models[^\n]*\n    result\.push\(\{\s*\n      id,\s*\n      name:[^\n]*\n      enabled: source\.enabled !== false,', $inject.TrimEnd())
-  if ($t2 -eq $t) { $report += "① groupConfig.js 替换点没匹配上（上游改了？手动看）" }
-  else { Write-Text $p $t2; $report += "① groupConfig.js 已打补丁" }
-} else {
-  $report += "① groupConfig.js 结构变了，跳过（手动核对）"
+  $next = [regex]::Replace($patched['groupConfig.js'], $pattern, $inject.TrimEnd())
+  if ($next -eq $patched['groupConfig.js']) { $failures += "① groupConfig.js 替换点没匹配上" }
+  else { $patched['groupConfig.js'] = $next; $actions += "① groupConfig.js  已打补丁" }
 }
 
-# ---------- ② groupResolver.js：追加新函数 ----------
-$p = Join-Path $lib 'groupResolver.js'
-$t = Read-Text $p
-if ($t -match 'resolveSlotWithKeywords') {
-  $report += "② groupResolver.js 已打过"
+# ---------- ② configValidation.js：validateGroups 保留 keywords + 校验 ----------
+# 判定要分两处独立看：函数在不在、组对象里有没有 keywords 字段。
+# 只看函数名会漏 —— 字段被单独删掉时（或上游改结构只丢了那一行）会误报「已打过」。
+$cvHasFn = $patched['configValidation.js'] -match 'function validateKeywords'
+$cvHasField = $patched['configValidation.js'] -match '(?m)^\s+keywords,\s*$'
+if ($cvHasFn -and $cvHasField) {
+  $actions += "② configValidation.js 已打过，跳过"
+} else {
+  $cv = $patched['configValidation.js']
+  $okCv = $true
+
+  # 2a. 加两个上限常量
+  if ($cv -notmatch 'MAX_KEYWORDS') {
+    if ($cv -match 'export const MAX_GROUP_NAME_LENGTH') {
+      $cv = [regex]::Replace($cv, '(export const MAX_GROUP_NAME_LENGTH[^\n]*\n)', @'
+$1
+/** 本机补丁：单组关键词的数量上限，防止误传超大数组。 */
+export const MAX_KEYWORDS = 50
+
+/** 本机补丁：单个关键词的长度上限。 */
+export const MAX_KEYWORD_LENGTH = 64
+'@)
+    } else { $okCv = $false; $failures += "② configValidation.js 找不到 MAX_GROUP_NAME_LENGTH" }
+  }
+
+  # 2b. 插入 validateKeywords 函数（只在缺的时候）
+  if (-not $cvHasFn) {
+    if ($cv -match 'function validateModels') {
+      $cv = [regex]::Replace($cv, 'function validateModels', @'
+/**
+ * 本机补丁：校验组的关键词列表。
+ *
+ * 策略与 positions 一致——宽容：非数组当没配、非字符串元素丢掉、超长截断、超出数量上限截断，
+ * 都不让保存失败。理由：客户端与服务端版本可能短暂错位，因为一个用不上的字段让用户
+ * 「保存失败」是最糟的结果。
+ */
+function validateKeywords(value, path, issues, dropped) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed === '') continue
+    const clipped = trimmed.length > MAX_KEYWORD_LENGTH ? trimmed.slice(0, MAX_KEYWORD_LENGTH) : trimmed
+    if (out.includes(clipped)) continue
+    out.push(clipped)
+    if (out.length >= MAX_KEYWORDS) break
+  }
+  return out
+}
+
+function validateModels
+'@, 1)
+    } else { $okCv = $false; $failures += "② configValidation.js 找不到 validateModels" }
+  }
+
+  # 2c. 组对象里带上 keywords —— 调用行和字段行分别判断
+  #     只删了字段行、调用行还在的情况（手工改过、或上游改结构）必须能识别，
+  #     否则会重复声明 const keywords，直接语法错。
+  if (-not $cvHasField) {
+    if ($cv -notmatch 'const keywords = validateKeywords\(') {
+      if ($cv -match 'const positions = validatePositions') {
+        $cv = [regex]::Replace($cv, '(?s)(const positions = validatePositions\([^\n]*\n)', @'
+$1  const keywords = validateKeywords(value.keywords, `${path}.keywords`, issues, dropped)
+'@, 1)
+      } else { $okCv = $false; $failures += "② configValidation.js 找不到 validatePositions 调用" }
+    }
+    if ($cv -match '(?s)    enabled: value\.enabled === true,\n    models,') {
+      $cv = [regex]::Replace($cv, '(?s)(    enabled: value\.enabled === true,\n)(    models,)', "`$1    keywords,`n`$2", 1)
+    } else { $okCv = $false; $failures += "② configValidation.js 找不到模型字段那个位置" }
+    if ($cv -notmatch '(?m)^\s+keywords,\s*$') { $okCv = $false; $failures += "② configValidation.js 加了 keywords 字段但没落到位" }
+  }
+
+  if ($okCv) { $patched['configValidation.js'] = $cv; $actions += "② configValidation.js 已打补丁" }
+}
+
+# ---------- ③ groupResolver.js：追加 resolveSlotWithKeywords ----------
+if ($patched['groupResolver.js'] -match 'resolveSlotWithKeywords') {
+  $actions += "③ groupResolver.js 已打过，跳过"
 } else {
   $append = @'
 
 /**
- * 本机补丁：带关键词条件的 resolve，只用于 `user.prefix` / `user.suffix`。
+ * 本机补丁：带关键词条件的 resolve，只用于 user.prefix / user.suffix。
  *
  * 官方 agent loop 顺序是「组装 system → agent/pre-step → agent/request」，
  * system 段在用户消息进入处理流程之前就求值完毕，拿不到本轮说了什么；
@@ -108,22 +210,23 @@ export function resolveSlotWithKeywords(groups, slotKey, modelKey, userText) {
   return parts.join('\n\n')
 }
 '@
-  Write-Text $p ($t.TrimEnd() + $append)
-  $report += "② groupResolver.js 已追加 resolveSlotWithKeywords"
+  $patched['groupResolver.js'] = $patched['groupResolver.js'].TrimEnd() + $append
+  $actions += "③ groupResolver.js 已追加 resolveSlotWithKeywords"
 }
 
-# ---------- ③ sessionInjector.js：import + 调用 ----------
-$p = Join-Path $lib 'sessionInjector.js'
-$t = Read-Text $p
-$changed = $false
+# ---------- ④ sessionInjector.js：import + 调用 ----------
+if ($patched['sessionInjector.js'] -match 'resolveSlotWithKeywords') {
+  $actions += "④ sessionInjector.js 已打过，跳过"
+} else {
+  $si = $patched['sessionInjector.js']
+  $okSi = $true
 
-if ($t -notmatch 'resolveSlotWithKeywords') {
-  $t = $t -replace "import \{ resolveSlot \} from './groupResolver\.js'", "import { resolveSlot, resolveSlotWithKeywords } from './groupResolver.js'"
-  $changed = $true
-}
+  if ($si -match "import \{ resolveSlot \} from './groupResolver\.js'") {
+    $si = $si -replace "import \{ resolveSlot \} from './groupResolver\.js'", "import { resolveSlot, resolveSlotWithKeywords } from './groupResolver.js'"
+  } else { $okSi = $false; $failures += "④ sessionInjector.js 找不到 resolveSlot 的 import" }
 
-if ($t -match "resolveSlot\(groups, 'user\.prefix', modelKey\)") {
-  $call = @'
+  if ($si -match "const prefix = renderTemplate\(resolveSlot\(groups, 'user\.prefix', modelKey\), values\)") {
+    $call = @'
     // 本机补丁：前后缀支持组级 keywords 条件触发（见 reapply-prompt-inject-keywords.ps1）。
     const latestUserText = (() => {
       const list = decision.messages
@@ -137,29 +240,71 @@ if ($t -match "resolveSlot\(groups, 'user\.prefix', modelKey\)") {
     const prefix = renderTemplate(resolveSlotWithKeywords(groups, 'user.prefix', modelKey, latestUserText), values)
     const suffix = renderTemplate(resolveSlotWithKeywords(groups, 'user.suffix', modelKey, latestUserText), values)
 '@
-  $t = [regex]::Replace($t, "(?m)^\s*const prefix = renderTemplate\(resolveSlot\(groups, 'user\.prefix', modelKey\), values\)\r?\n\s*const suffix = renderTemplate\(resolveSlot\(groups, 'user\.suffix', modelKey\), values\)", $call.TrimEnd())
-  $changed = $true
+    $si = [regex]::Replace($si, "(?m)^\s*const prefix = renderTemplate\(resolveSlot\(groups, 'user\.prefix', modelKey\), values\)\r?\n\s*const suffix = renderTemplate\(resolveSlot\(groups, 'user\.suffix', modelKey\), values\)", $call.TrimEnd())
+  } else { $okSi = $false; $failures += "④ sessionInjector.js 找不到 prefix/suffix 那两行" }
+
+  if ($okSi) { $patched['sessionInjector.js'] = $si; $actions += "④ sessionInjector.js 已打补丁" }
 }
 
-if ($changed) { Write-Text $p $t; $report += "③ sessionInjector.js 已打补丁" }
-else { $report += "③ sessionInjector.js 已打过" }
-
-# ---------- 语法校验 ----------
-$bad = @()
-foreach ($n in @('groupConfig.js', 'groupResolver.js', 'sessionInjector.js')) {
-  $f = Join-Path $lib $n
-  $out = & node --check $f 2>&1
-  if ($LASTEXITCODE -ne 0) { $bad += "$n : $out" }
-}
-
-Write-Host ""
-$report | ForEach-Object { Write-Host "  $_" }
-if ($bad.Count -gt 0) {
+# ---------- 有任何失配就整体放弃 ----------
+if ($failures.Count -gt 0) {
+  Write-Host "上游结构与预期不符，未写入任何文件：" -ForegroundColor Red
+  $failures | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
   Write-Host ""
-  Write-Host "语法检查失败：" -ForegroundColor Red
-  $bad | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+  Write-Host "上游版本：$upstreamVersion。补丁是按 0.3.3 的结构写的；结构变了需要人工核对。" -ForegroundColor DarkGray
   exit 1
 }
+
+# ---------- 只把真正变了的文件写盘，写前先备份 ----------
+$changed = @($targets | Where-Object { $patched[$_] -ne $originals[$_] })
+
+if ($changed.Count -eq 0) {
+  Write-Host ""
+  $actions | ForEach-Object { Write-Host "  $_" }
+  Write-Host ""
+  Write-Host "四处补丁都已就位，无需改动（上游版本 $upstreamVersion）。" -ForegroundColor Green
+  exit 0
+}
+
+# 备份目录：真实创建（早期版本只在文档里说备份、实际没建）
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$backupDir = Join-Path $Dir "_orig-$stamp"
+New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+foreach ($name in $changed) {
+  Write-Text (Join-Path $backupDir $name) $originals[$name]
+}
+
+# 统一落盘
+foreach ($name in $changed) {
+  Write-Text (Join-Path $lib $name) $patched[$name]
+}
+
+# ---------- 语法校验；失败就从备份回滚 ----------
+$bad = @()
+$node = Get-Command node -ErrorAction SilentlyContinue
+if ($node) {
+  foreach ($name in $changed) {
+    if ($name -notmatch '\.js$') { continue }
+    $out = & node --check (Join-Path $lib $name) 2>&1
+    if ($LASTEXITCODE -ne 0) { $bad += "$name : $out" }
+  }
+}
+
 Write-Host ""
-Write-Host "三个文件语法通过。" -ForegroundColor Green
+$actions | ForEach-Object { Write-Host "  $_" }
+Write-Host ""
+Write-Host "改动的文件：$($changed -join ', ')" -ForegroundColor Cyan
+Write-Host "原始备份：$backupDir" -ForegroundColor Cyan
+
+if ($bad.Count -gt 0) {
+  Write-Host ""
+  Write-Host "语法校验失败，正在从备份回滚…" -ForegroundColor Red
+  foreach ($name in $changed) { Write-Text (Join-Path $lib $name) $originals[$name] }
+  $bad | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+  Write-Host "已回滚到原始文件。" -ForegroundColor Yellow
+  exit 1
+}
+
+Write-Host ""
+Write-Host "四处补丁就位，语法通过（上游版本 $upstreamVersion）。" -ForegroundColor Green
 Write-Host "生效需要重启 DSH；rules.json 里带 keywords 的组会按本轮用户消息决定是否注入。" -ForegroundColor DarkGray

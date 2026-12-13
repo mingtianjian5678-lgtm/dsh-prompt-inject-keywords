@@ -38,7 +38,20 @@ function Save-Rules($obj) {
   # revision 递增：插件写入时会比对，外部改完给个新值更稳
   $obj.revision = [int]$obj.revision + 1
   $json = $obj | ConvertTo-Json -Depth 20
-  Set-Content -Path $file -Value $json -Encoding utf8
+
+  # 原子落盘：先写同目录临时文件，再整份替换。
+  # rules.json 是唯一真源，插件/命令行/上游设置页三方都写；
+  # 直接覆盖时进程中断会留下半截 JSON，而 File.Move(..., overwrite) 在同一个卷上是原子的。
+  $dir = Split-Path $file
+  $tmp = Join-Path $dir (".rules.$PID." + [guid]::NewGuid().ToString('N').Substring(0,8) + ".tmp")
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  try {
+    [System.IO.File]::WriteAllText($tmp, $json, $utf8)
+    [System.IO.File]::Move($tmp, $file, $true)
+  } catch {
+    if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+    throw
+  }
 }
 
 function Show-Rules($obj) {
@@ -106,41 +119,19 @@ if ($OnAll) {
 }
 
 if ($changed) {
-  # 注入点是一个组一份的独占资源：两个组同时开在同一个点，dsh-prompt-inject 只会认一个。
-  # 保存前把所有"将要生效"的组按注入点归拢一遍，撞了就拒绝落盘。
-  $conflicts = @()
+  # 多个组落在同一个注入点是**合法**的：resolveSlot 会按组顺序用空行拼接它们的正文。
+  # 这里只做提示，不阻止保存 —— 早期版本把这里写成硬冲突并 exit 2，那是错的判断。
+  $shared = @()
   $occupied = @{}
   foreach ($g in $rules.groups) {
     if ($g.enabled -eq $false) { continue }
     foreach ($point in $g.positions.PSObject.Properties.Name) {
       if ($occupied.ContainsKey($point)) {
-        $conflicts += [pscustomobject]@{ point = $point; first = $occupied[$point]; second = $g.id }
+        $shared += [pscustomobject]@{ point = $point; first = $occupied[$point]; second = $g.id }
       } else {
         $occupied[$point] = $g.id
       }
     }
-  }
-
-  if ($conflicts.Count -gt 0) {
-    Write-Host "注入点冲突，未保存：" -ForegroundColor Red
-    foreach ($c in $conflicts) {
-      $firstWas = $originalState[$c.first]
-      $secondWas = $originalState[$c.second]
-      $firstTag = if ($firstWas) { '原本开着' } else { '本次要开' }
-      $secondTag = if ($secondWas) { '原本开着' } else { '本次要开' }
-      Write-Host ("  {0}  ← {1}({2}) 与 {3}({4})" -f $c.point, $c.first, $firstTag, $c.second, $secondTag) -ForegroundColor Red
-      # 原本就开着的那个才是占位的；两个都原本开着就是历史遗留
-      $suggest = if ($firstWas -and -not $secondWas) { $c.first } elseif ($secondWas -and -not $firstWas) { $c.second } else { $null }
-      if ($suggest) {
-        Write-Host ("    建议关：{0}（它原本就占着这个点）" -f $suggest) -ForegroundColor DarkGray
-        Write-Host ("    .\dsh-rules.ps1 -Off {0}" -f $suggest) -ForegroundColor DarkGray
-      } else {
-        Write-Host ("    两个都原本开着，任选一个关掉：-Off {0} 或 -Off {1}" -f $c.first, $c.second) -ForegroundColor DarkGray
-      }
-    }
-    Write-Host ""
-    Write-Host "（文件未改动）" -ForegroundColor DarkGray
-    exit 2
   }
 
   Save-Rules $rules
@@ -149,6 +140,13 @@ if ($changed) {
   Write-Host "$msg" -ForegroundColor Green
   Write-Host ""
   Show-Rules $verify
+  if ($shared.Count -gt 0) {
+    Write-Host ""
+    Write-Host "提示：以下注入点有多个组共用，正文会按组顺序拼接（这是正常行为）：" -ForegroundColor DarkGray
+    foreach ($c in $shared) {
+      Write-Host ("  {0}  ← {1} + {2}" -f $c.point, $c.first, $c.second) -ForegroundColor DarkGray
+    }
+  }
   Write-Host "下一轮 system prompt 生效，不用重启 DSH。" -ForegroundColor DarkGray
 } else {
   Show-Rules $rules

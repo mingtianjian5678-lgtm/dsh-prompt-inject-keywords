@@ -8,15 +8,19 @@
 //   GET  /rules-panel/state   列出所有组、启停、注入点、字符数、正文
 //   POST /rules-panel/toggle  {id, enabled}      → 翻转后回全量状态
 //   POST /rules-panel/save    {id, point?, text} → 改正文后回全量状态
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
 const RULES_FILE = join(DSH_HOME, 'dsh-prompt-inject', 'rules.json');
+const LOCK_FILE = RULES_FILE + '.lock';
 
 // 一条规则正文的上限。超了就不写 —— 常驻文本每轮计费，失控的长度比丢掉这条规则更糟。
 const MAX_TEXT = 20000;
+
+// 抢锁的最长等待。rules.json 的写入都是毫秒级操作，等 2 秒还没拿到说明有人卡死了。
+const LOCK_TIMEOUT_MS = 2000;
 
 function loadRules() {
   try {
@@ -30,11 +34,62 @@ function loadRules() {
   }
 }
 
+/** 同步忙等。窗口很短（毫秒级），不用 async 把整个 handler 改成 Promise 链。 */
+function sleepSync(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { /* spin */ }
+}
+
+/**
+ * 拿一把文件锁再干活。
+ *
+ * 为什么需要：rules.json 是唯一真源，本插件、命令行脚本、上游设置页三方都会写。
+ * 没有锁时「读-改-写」窗口重叠会丢更新 —— 后写的把先写的整份覆盖掉。
+ * 用 O_EXCL 建锁文件是最朴素也最可移植的做法；stale 锁靠超时兜底。
+ */
+function withLock(fn) {
+  mkdirSync(dirname(LOCK_FILE), { recursive: true });
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(LOCK_FILE, 'wx');
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      // 锁文件超过 10 秒没动，当它 stale，强行清掉一次
+      try {
+        if (Date.now() - statSync(LOCK_FILE).mtimeMs > 10000) unlinkSync(LOCK_FILE);
+      } catch (ignored) { /* 别人刚好清了就算了 */ }
+      if (Date.now() > deadline) throw new Error('rules.json 被占用（等锁超时），稍后重试');
+      sleepSync(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { closeSync(fd); } catch (ignored) { /* already closed */ }
+    try { unlinkSync(LOCK_FILE); } catch (ignored) { /* already gone */ }
+  }
+}
+
+/**
+ * 原子落盘：先写同目录的临时文件，再 rename 覆盖。
+ *
+ * rename 在同一文件系统上是原子的 —— 进程中途被杀，要么看到旧的完整文件，
+ * 要么看到新的完整文件，不会出现写了一半的 rules.json。
+ */
 function saveRules(doc) {
-  // revision 自增：dsh-prompt-inject 写入时会比对，外部改完给个新值更稳
   doc.revision = (Number(doc.revision) || 0) + 1;
   mkdirSync(dirname(RULES_FILE), { recursive: true });
-  writeFileSync(RULES_FILE, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+  const tmp = join(dirname(RULES_FILE), `.rules.${process.pid}.${Date.now()}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+    renameSync(tmp, RULES_FILE);
+  } catch (error) {
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch (ignored) { /* best effort */ }
+    throw error;
+  }
+  return doc.revision;
 }
 
 function viewOf(doc) {
@@ -118,20 +173,24 @@ export function apply(ctx) {
       handler: async (req, res) => {
         let msg = {};
         try { msg = JSON.parse((await readBody(req)) || '{}'); } catch (error) { msg = {}; }
-        const doc = loadRules();
-        const group = pickGroup(doc, msg.id);
-        if (!group) {
-          sendJson(res, 404, { ok: false, error: '没有这个规则组: ' + String(msg.id) });
-          return;
-        }
-        group.enabled = typeof msg.enabled === 'boolean' ? msg.enabled : group.enabled === false;
         try {
-          saveRules(doc);
+          // 读-改-写整段持锁：不然和命令行脚本/上游设置页同时写会丢更新
+          const view = withLock(() => {
+            const doc = loadRules();
+            const group = pickGroup(doc, msg.id);
+            if (!group) return { __missing: String(msg.id) };
+            group.enabled = typeof msg.enabled === 'boolean' ? msg.enabled : group.enabled === false;
+            saveRules(doc);
+            return viewOf(loadRules());
+          });
+          if (view && view.__missing !== undefined) {
+            sendJson(res, 404, { ok: false, error: '没有这个规则组: ' + view.__missing });
+            return;
+          }
+          sendJson(res, 200, view);
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error && error.message || error) });
-          return;
         }
-        sendJson(res, 200, viewOf(loadRules()));
       },
     });
 
@@ -155,32 +214,29 @@ export function apply(ctx) {
           return;
         }
 
-        const doc = loadRules();
-        const group = pickGroup(doc, msg.id);
-        if (!group) {
-          sendJson(res, 404, { ok: false, error: '没有这个规则组: ' + msg.id });
-          return;
-        }
-        const positions = group.positions && typeof group.positions === 'object' ? group.positions : {};
-        const points = Object.keys(positions);
-        if (!points.length) {
-          sendJson(res, 400, { ok: false, error: '该组没有注入点，无处写入' });
-          return;
-        }
-        const point = typeof msg.point === 'string' && positions[msg.point] ? msg.point : points[0];
-        const block = positions[point];
-        if (!block || typeof block !== 'object') {
-          sendJson(res, 400, { ok: false, error: '注入点结构异常: ' + point });
-          return;
-        }
-        block.text = msg.text;
         try {
-          saveRules(doc);
+          const view = withLock(() => {
+            const doc = loadRules();
+            const group = pickGroup(doc, msg.id);
+            if (!group) return { __error: 404, message: '没有这个规则组: ' + msg.id };
+            const positions = group.positions && typeof group.positions === 'object' ? group.positions : {};
+            const points = Object.keys(positions);
+            if (!points.length) return { __error: 400, message: '该组没有注入点，无处写入' };
+            const point = typeof msg.point === 'string' && positions[msg.point] ? msg.point : points[0];
+            const block = positions[point];
+            if (!block || typeof block !== 'object') return { __error: 400, message: '注入点结构异常: ' + point };
+            block.text = msg.text;
+            saveRules(doc);
+            return viewOf(loadRules());
+          });
+          if (view && view.__error) {
+            sendJson(res, view.__error, { ok: false, error: view.message });
+            return;
+          }
+          sendJson(res, 200, view);
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error && error.message || error) });
-          return;
         }
-        sendJson(res, 200, viewOf(loadRules()));
       },
     });
   };

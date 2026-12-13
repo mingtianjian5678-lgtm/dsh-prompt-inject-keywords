@@ -4,3 +4,4 @@ _orig-*/
 *.log
 .DS_Store
 Thumbs.db
+.test-tmp/
