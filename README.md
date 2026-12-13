@@ -87,6 +87,8 @@ pwsh -File .\patches\reapply-prompt-inject-keywords.ps1 `
 1. **位置必须是 `user.prefix` 或 `user.suffix`** —— 放在 `system.*` 上关键词不生效（见上面的时序图）。
 2. **词从双字起步**。「装」单字会命中「装模作样」这类无关句子，用「装个」「装一下」「安装」更稳。
 
+**怎么选词、哪些词是坑、改完怎么验** —— 见 [docs/原理说明.md](docs/原理说明.md) 的「选词的判据」与「实测：12 个真实句子」两节。一句话概括：**按误命中的代价筛，不按覆盖率**；漏触发只是手动开一次，误触发是整段规则白占上下文。
+
 完整可跑的样例见 [`examples/rules.with-keywords.json`](examples/rules.with-keywords.json)。
 
 ### 3. 重启 DSH
