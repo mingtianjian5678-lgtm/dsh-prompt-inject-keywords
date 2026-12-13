@@ -34,20 +34,16 @@ function loadRules() {
   }
 }
 
-/** 同步忙等。窗口很短（毫秒级），不用 async 把整个 handler 改成 Promise 链。 */
-function sleepSync(ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { /* spin */ }
-}
-
 /**
- * 拿一把文件锁再干活。
+ * 拿一把文件锁再干活（异步版）。
  *
  * 为什么需要：rules.json 是唯一真源，本插件、命令行脚本、上游设置页三方都会写。
  * 没有锁时「读-改-写」窗口重叠会丢更新 —— 后写的把先写的整份覆盖掉。
- * 用 O_EXCL 建锁文件是最朴素也最可移植的做法；stale 锁靠超时兜底。
+ *
+ * 为什么是 async：早期版本用同步忙等，抢不到锁会把整个 Node 事件循环堵住最多 2 秒，
+ * 期间所有请求（包括别的会话）都停摆。改成 await 间隔轮询，阻塞的是这个请求，不是进程。
  */
-function withLock(fn) {
+async function withLock(fn) {
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   let fd = null;
@@ -61,11 +57,11 @@ function withLock(fn) {
         if (Date.now() - statSync(LOCK_FILE).mtimeMs > 10000) unlinkSync(LOCK_FILE);
       } catch (ignored) { /* 别人刚好清了就算了 */ }
       if (Date.now() > deadline) throw new Error('rules.json 被占用（等锁超时），稍后重试');
-      sleepSync(15);
+      await new Promise((r) => setTimeout(r, 15));
     }
   }
   try {
-    return fn();
+    return await fn();
   } finally {
     try { closeSync(fd); } catch (ignored) { /* already closed */ }
     try { unlinkSync(LOCK_FILE); } catch (ignored) { /* already gone */ }
@@ -137,15 +133,32 @@ function sendJson(res, code, payload) {
   } catch (error) { /* 客户端提前断开是常事 */ }
 }
 
-function readBody(req) {
+/**
+ * 读请求体，硬上限生效。
+ *
+ * 早期版本超限后只是 resolve 一次、并不停止拼接 —— 攻击面/误用下内存实际无上限。
+ * 现在一旦越过 limit 就截断并立即结束，后续 chunk 直接丢弃。
+ */
+function readBody(req, limit = 256 * 1024) {
   return new Promise((resolve) => {
     let text = '';
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(text);
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
       text += chunk;
-      if (text.length > 256 * 1024) resolve(text.slice(0, 256 * 1024));
+      if (text.length >= limit) {
+        text = text.slice(0, limit);
+        finish();
+      }
     });
-    req.on('end', () => resolve(text));
-    req.on('error', () => resolve(''));
+    req.on('end', finish);
+    req.on('error', finish);
+    req.on('close', finish);
   });
 }
 
@@ -175,7 +188,7 @@ export function apply(ctx) {
         try { msg = JSON.parse((await readBody(req)) || '{}'); } catch (error) { msg = {}; }
         try {
           // 读-改-写整段持锁：不然和命令行脚本/上游设置页同时写会丢更新
-          const view = withLock(() => {
+          const view = await withLock(() => {
             const doc = loadRules();
             const group = pickGroup(doc, msg.id);
             if (!group) return { __missing: String(msg.id) };
@@ -215,7 +228,7 @@ export function apply(ctx) {
         }
 
         try {
-          const view = withLock(() => {
+          const view = await withLock(() => {
             const doc = loadRules();
             const group = pickGroup(doc, msg.id);
             if (!group) return { __error: 404, message: '没有这个规则组: ' + msg.id };

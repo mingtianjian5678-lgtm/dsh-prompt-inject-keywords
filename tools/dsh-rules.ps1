@@ -88,6 +88,46 @@ function Find-Group($obj, $id) {
   return $g
 }
 
+# ---------- 文件锁 ----------
+# rules.json 是唯一真源：本脚本、设置页插件、上游设置页三方都会写。
+# 原子写（临时文件 + rename）只保证文件不会写坏，**不防丢更新** ——
+# 两方同时「读-改-写」时，后写的会把先写的整份覆盖掉。
+# 所以整段读改写要持锁。用 CreateNew 建锁文件（等价 O_EXCL），stale 锁靠超时兜底。
+
+$LockFile = "$file.lock"
+$LockTimeoutSec = 3
+
+function Acquire-RulesLock {
+  $deadline = (Get-Date).AddSeconds($LockTimeoutSec)
+  while ($true) {
+    try {
+      return [System.IO.File]::Open($LockFile, 'CreateNew', 'ReadWrite', 'None')
+    } catch [System.IO.IOException] {
+      # 超过 10 秒没动的锁当它 stale，清一次
+      if (Test-Path $LockFile) {
+        try {
+          if (((Get-Date) - (Get-Item $LockFile).LastWriteTime).TotalSeconds -gt 10) {
+            Remove-Item $LockFile -Force -ErrorAction Stop
+            continue
+          }
+        } catch { }
+      }
+      if ((Get-Date) -gt $deadline) {
+        throw "rules.json 被占用（等锁超过 $LockTimeoutSec 秒），稍后重试"
+      }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+}
+
+function Release-RulesLock($handle) {
+  if ($handle) { try { $handle.Close() } catch { } }
+  try { if (Test-Path $LockFile) { Remove-Item $LockFile -Force -ErrorAction Stop } } catch { }
+}
+
+$lock = Acquire-RulesLock
+try {
+
 $rules = Load-Rules
 # 记下改动前的开关状态：冲突时要靠它分辨"谁是老住户（该让位）"和"谁是本次要开的"
 $originalState = @{}
@@ -150,4 +190,8 @@ if ($changed) {
   Write-Host "下一轮 system prompt 生效，不用重启 DSH。" -ForegroundColor DarkGray
 } else {
   Show-Rules $rules
+}
+
+} finally {
+  Release-RulesLock $lock
 }
