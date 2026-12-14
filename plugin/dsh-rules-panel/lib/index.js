@@ -118,8 +118,10 @@ function viewOf(doc) {
       if (isUserPoint && conditional) conditionalChars += len;
       else alwaysChars += len;
     }
-    // 编辑面板一次只管一个注入点；多注入点的组取第一个，其余仍归 dsh-prompt-inject 管
-    const primary = points[0] || null;
+    // 主编辑点只取「开启」的注入点：关着的那段正文改了也不生效，不该当编辑目标。
+    // points 里排第一个的可能是 disabled（比如 user.prefix 关了、system.last 开着），
+    // 若直接取 points[0] 就会编辑一个不会注入的位置，误导用户。
+    const primary = points.find((p) => positions[p] && positions[p].enabled !== false) || null;
     return {
       id: g.id,
       name: g.name || g.id,
@@ -273,7 +275,11 @@ export function apply(ctx) {
             const positions = group.positions && typeof group.positions === 'object' ? group.positions : {};
             const points = Object.keys(positions);
             if (!points.length) return { __error: 400, message: '该组没有注入点，无处写入' };
-            const point = typeof msg.point === 'string' && positions[msg.point] ? msg.point : points[0];
+            // 兜底也取「开启」的注入点，与 viewOf 的 primary 同一口径；
+            // 用户显式传了 point 就照用（哪怕它关着，那是明确意图），没传才找第一个开启的。
+            const point = (typeof msg.point === 'string' && positions[msg.point])
+              ? msg.point
+              : (points.find((p) => positions[p] && positions[p].enabled !== false) || points[0]);
             const block = positions[point];
             if (!block || typeof block !== 'object') return { __error: 400, message: '注入点结构异常: ' + point };
             if (hasText) block.text = msg.text;
