@@ -48,10 +48,20 @@ function Check {
   Write-Host ""
 
   $devIndex = Hash-Of (Join-Path $DevDir 'lib\index.js')
-  $repoIndex = Hash-Of (Join-Path $repoPanel 'lib\index.js')
-  $same = ($devIndex -eq $repoIndex)
-  Write-Host ("两份 index.js：dev={0} repo={1} {2}" -f $devIndex, $repoIndex, $(if ($same) { '一致' } else { '不一致!' })) -ForegroundColor $(if ($same) { 'Green' } else { 'Red' })
+  $devExists = ($devIndex -ne '<缺失>')
 
+  if ($devExists) {
+    # 还有两份，比对它们
+    $repoIndex = Hash-Of (Join-Path $repoPanel 'lib\index.js')
+    $same = ($devIndex -eq $repoIndex)
+    Write-Host ("两份 index.js：dev={0} repo={1} {2}" -f $devIndex, $repoIndex, $(if ($same) { '一致' } else { '不一致!' })) -ForegroundColor $(if ($same) { 'Green' } else { 'Red' })
+  } else {
+    # 开发目录已删（根治完成）：只剩仓库副本一份，不存在「两份不一致」的问题
+    $same = $true
+    Write-Host "开发目录已删除（根治完成），只有仓库副本一份。" -ForegroundColor DarkGray
+  }
+
+  $pointOk = $false
   if (Test-Path $junction) {
     $i = Get-Item $junction -Force
     $t = if ($i.LinkType -eq 'Junction' -and $i.Target) { [string]$i.Target } else { '(不是 junction)' }
